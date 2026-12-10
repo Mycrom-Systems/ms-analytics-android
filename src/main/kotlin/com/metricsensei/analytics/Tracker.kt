@@ -1,7 +1,8 @@
 // The SDK's logic without Android in it: sessions, the queue of events (kept in a file between app runs),
-// batching, sending with retries and the SDK's own failure reports. `Analytics` (the public object) runs every call
-// of this class on its one worker thread, so nothing here is locked; unit tests drive it directly with a fake clock,
-// a fake sender and fake stores.
+// batching, sending with retries and the SDK's own failure reports, the app's opt-out, and handing the session
+// replay settings of each /v1/app answer to the replay controller (Replay.kt). `Analytics` (the public object) runs
+// every call of this class on its one worker thread, so nothing here is locked; unit tests drive it directly with a
+// fake clock, a fake sender and fake stores.
 package com.metricsensei.analytics
 
 import org.json.JSONArray
@@ -43,12 +44,18 @@ internal class Pending(val event: JSONObject, val at: Long, val sid: String, val
     var batch: String? = null
 }
 
-/** What /v1/app answered: the HTTP status and, when it said when to try again, that wait in milliseconds. */
-internal class Answer(val code: Int, val retryAfterMs: Long? = null)
+/**
+ * What a POST answered: the HTTP status, the wait the service asked for before trying again (Retry-After, in
+ * milliseconds) when it gave one, and the answer's body as text when it could be read (null otherwise). The body is
+ * only looked at for a 2xx /v1/app answer, which may carry the site's session replay settings.
+ */
+internal class Answer(val code: Int, val retryAfterMs: Long? = null, val body: String? = null)
 
 /**
  * Sessions, queue and sending. [send] POSTs a JSON body and returns the service's [Answer], or null when there was
- * no answer (offline). [clock] is milliseconds since the epoch.
+ * no answer (offline). [clock] is milliseconds since the epoch. [onReplaySettings] is called with the "replay"
+ * object of every 2xx /v1/app answer whose body is a JSON object, or with null when that answer has no "replay"
+ * object (which means replay is off); an answer without a JSON body changes nothing.
  */
 internal class Tracker(
     private val clock: () -> Long,
@@ -57,6 +64,7 @@ internal class Tracker(
     private val saved: QueueStore,
     private val osVersion: String,
     private val language: () -> String,
+    private val onReplaySettings: (JSONObject?) -> Unit = {},
 ) {
     companion object {
         // The SDK's version is written as a literal in both put("sv", ...) calls below and in build.gradle.kts
@@ -106,12 +114,17 @@ internal class Tracker(
     private var dirty = false
     /** True when reset() was called before configure(), when the saved visitor ID couldn't be cleared yet. */
     private var clearOnConfigure = false
+    /** True while the app has opted out: nothing is queued or sent. The flag is kept on disk by `Analytics`. */
+    private var optedOut = false
 
     /** Number of events waiting to be sent (for tests). */
     val queued: Int get() = queue.size
 
     /** True once [configure] has been called. */
     private val configured: Boolean get() = siteId.isNotEmpty()
+
+    /** The current session ID ("" before the first event and after [reset]). Session replay records under it. */
+    val sessionId: String get() = session
 
     /** Sets (or changes) the site, app and host. A changed host or site starts sending again at once. */
     fun configure(siteId: String, appId: String, host: String) {
@@ -129,10 +142,16 @@ internal class Tracker(
             restored = true
             restore()
         }
+        // Opted out before the saved queue could be read: drop it (the next flush removes the file).
+        if (optedOut && queue.isNotEmpty()) {
+            queue.clear()
+            dirty = true
+        }
     }
 
     /** A screen view (counted like a page view, path "/<name>"). */
     fun screen(name: String) {
+        if (optedOut) return
         touchSession()
         screenCount += 1
         screenPath = "/" + name.replace(' ', '-')
@@ -144,6 +163,7 @@ internal class Tracker(
 
     /** A named event with text, number or true/false properties, and optional revenue. */
     fun track(name: String, props: Map<String, Any>, revenue: Double?, currency: String?) {
+        if (optedOut) return
         touchSession()
         val pr = JSONObject()
         for ((k, v) in props) {
@@ -168,6 +188,25 @@ internal class Tracker(
         visitor = null
         session = ""
     }
+
+    /**
+     * Opts the app's user out ([out] true) or back in (false). Opting out drops every waiting event and the saved
+     * copy of the queue, and ignores new events until opted back in. The visitor ID is kept (only [reset] forgets
+     * it), so a later privacy request can still name it.
+     */
+    fun setOptedOut(out: Boolean) {
+        optedOut = out
+        if (!out) return
+        if (queue.isNotEmpty()) {
+            queue.clear()
+            dirty = true
+        }
+        if (configured) save()
+    }
+
+    /** The visitor ID (the saved one, else a new random one, saved), for a privacy request to name. Null before
+     *  [configure]. */
+    fun currentVisitorId(): String? = visitorId()
 
     /**
      * Sends what is queued, in batches of one session and visitor each. After a failed send the timer's flushes
@@ -211,10 +250,25 @@ internal class Tracker(
             dirty = true
             failures = 0
             retryAt = 0L
+            if (code in 200..299) noteAnswer(answer)
             // A refusal is a failure of ours or of the app's setup: report it (the batch can't succeed later).
             if (code >= 400) report("flush", "http_$code", "The service refused a batch with HTTP $code")
             batches += 1
         }
+    }
+
+    /**
+     * Passes the replay settings of a 2xx /v1/app answer on to [onReplaySettings]: the "replay" object, or null
+     * when the answer is a JSON object without one (replay off). A body that isn't a JSON object changes nothing.
+     */
+    private fun noteAnswer(answer: Answer) {
+        val text = answer.body ?: return
+        val json = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return
+        }
+        onReplaySettings(json.optJSONObject("replay"))
     }
 
     /** The wait before the next send after [failures] failed sends in a row. */
@@ -336,7 +390,7 @@ internal class Tracker(
         val first = batch.first()
         return JSONObject().put("v", 1).put("site", siteId).put("app", appId).put("b", first.batch)
             .put("sid", first.sid).put("vid", first.vid ?: visitorId()).put("ev", ev).put("os", "Android")
-            .put("lang", language()).put("sv", "1.3.0")
+            .put("lang", language()).put("sv", "1.4.0")
     }
 
     /** Reports a failure of this SDK itself to the platform's failures dataset (POST /v1/errors, read by
@@ -344,7 +398,7 @@ internal class Tracker(
     private fun report(step: String, name: String, message: String) {
         if (reportsLeft <= 0) return
         reportsLeft -= 1
-        val body = JSONObject().put("v", 1).put("src", "android").put("sv", "1.3.0").put("where", step)
+        val body = JSONObject().put("v", 1).put("src", "android").put("sv", "1.4.0").put("where", step)
             .put("name", name).put("msg", message).put("site", siteId).put("os", "Android $osVersion")
         send(errorsEndpoint, body)
     }
