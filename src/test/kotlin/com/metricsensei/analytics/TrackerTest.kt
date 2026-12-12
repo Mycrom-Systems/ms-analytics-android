@@ -1,5 +1,6 @@
 // Unit tests for Tracker (the SDK's logic): batches as /v1/app reads them, sessions, the queue's limits, retries
-// after failed sends and the SDK's own failure reports. A fake clock and a fake sender stand in for the device.
+// after failed sends, the SDK's own failure reports, the replay settings read from each answer and the opt-out. A
+// fake clock and a fake sender stand in for the device.
 package com.metricsensei.analytics
 
 import org.json.JSONObject
@@ -11,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+/** The tracker's tests; see the file comment. */
 class TrackerTest {
     /** One request the fake sender received. */
     private data class Sent(val url: String, val body: JSONObject)
@@ -21,6 +23,10 @@ class TrackerTest {
     private var answer: Int? = 202
     /** The Retry-After the fake service gives with its answer, in milliseconds. */
     private var retryAfter: Long? = null
+    /** The body the fake service answers with (null: none). */
+    private var answerBody: String? = null
+    /** Every "replay" value the tracker passed on, in order ("absent" when the answer had none). */
+    private val replaySeen = mutableListOf<String>()
     private val store = object : VisitorStore {
         var saved: String? = null
         override fun get() = saved
@@ -42,12 +48,13 @@ class TrackerTest {
             clock = { now },
             send = { url, body ->
                 sent.add(Sent(url, JSONObject(body.toString())))
-                answer?.let { Answer(it, retryAfter) }
+                answer?.let { Answer(it, retryAfter, answerBody) }
             },
             visitors = store,
             saved = disk,
             osVersion = "15",
             language = { "en-US" },
+            onReplaySettings = { raw -> replaySeen.add(raw?.toString() ?: "absent") },
         )
 
     /** Batches sent to /v1/app (not failure reports). */
@@ -75,7 +82,7 @@ class TrackerTest {
         assertEquals("com.acme.shop", body.getString("app"))
         assertEquals("Android", body.getString("os"))
         assertEquals("en-US", body.getString("lang"))
-        assertEquals("1.3.0", body.getString("sv"))
+        assertEquals("1.4.0", body.getString("sv"))
         assertTrue(body.getString("sid").matches(Regex("^[0-9a-f]{32}$")))
         assertTrue(body.getString("vid").matches(Regex("^[0-9a-f]{32}$")))
         val ev = body.getJSONArray("ev")
@@ -245,7 +252,7 @@ class TrackerTest {
         assertEquals(0, tracker.queued)
         val r = reports.single()
         assertEquals("android", r.getString("src"))
-        assertEquals("1.3.0", r.getString("sv"))
+        assertEquals("1.4.0", r.getString("sv"))
         assertEquals("flush", r.getString("where"))
         assertEquals("http_404", r.getString("name"))
         assertEquals("MS-APP00001", r.getString("site"))
@@ -517,5 +524,90 @@ class TrackerTest {
         t.flush()
         assertTrue(sent.isEmpty())
         assertNull(store.saved)
+    }
+
+    @Test
+    fun `a 2xx answer's replay object is passed on, and a JSON answer without one means off`() {
+        answerBody = """{"accepted":1,"replay":{"on":true,"sample":25,"maskText":false}}"""
+        tracker.screen("A")
+        tracker.flush()
+        val seen = JSONObject(replaySeen.single())
+        assertTrue(seen.getBoolean("on"))
+        assertEquals(25, seen.getInt("sample"))
+        answerBody = """{"accepted":1}"""
+        tracker.screen("B")
+        tracker.flush()
+        assertEquals("absent", replaySeen.last())
+        answerBody = """{"accepted":1,"replay":"yes"}""" // not an object: off as well
+        tracker.screen("C")
+        tracker.flush()
+        assertEquals(listOf("absent", "absent"), replaySeen.drop(1))
+    }
+
+    @Test
+    fun `an answer without a JSON body, or a failed one, changes nothing`() {
+        answerBody = null
+        tracker.screen("A")
+        tracker.flush()
+        answerBody = "not json"
+        tracker.screen("B")
+        tracker.flush()
+        answerBody = "[1]"
+        tracker.screen("C")
+        tracker.flush()
+        answer = 503
+        answerBody = """{"replay":{"on":true,"sample":100}}"""
+        tracker.screen("D")
+        tracker.flush()
+        answer = 400
+        tracker.flush(force = true)
+        assertTrue(replaySeen.isEmpty())
+    }
+
+    @Test
+    fun `opting out drops the queue and its file, ignores new events and keeps the visitor`() {
+        answer = null
+        tracker.screen("A")
+        tracker.flush()
+        assertTrue(disk.file != null)
+        val vid = tracker.currentVisitorId()
+        tracker.setOptedOut(true)
+        assertEquals(0, tracker.queued)
+        assertNull(disk.file)
+        tracker.screen("B")
+        tracker.track("e", emptyMap(), null, null)
+        assertEquals(0, tracker.queued)
+        assertEquals(vid, tracker.currentVisitorId())
+        assertEquals(vid, store.saved)
+        tracker.setOptedOut(false)
+        answer = 202
+        tracker.screen("C")
+        tracker.flush(force = true)
+        assertEquals("/C", batches.last().getJSONArray("ev").getJSONObject(0).getString("p"))
+        assertEquals(vid, batches.last().getString("vid"))
+    }
+
+    @Test
+    fun `opted out before configure drops the saved queue`() {
+        answer = null
+        tracker.screen("A")
+        tracker.flush()
+        val next = newTracker()
+        next.setOptedOut(true)
+        next.configure("MS-APP00001", "com.acme.shop", "https://h")
+        assertEquals(0, next.queued)
+        next.flush()
+        assertNull(disk.file)
+    }
+
+    @Test
+    fun `the session ID is the one batches carry`() {
+        assertEquals("", tracker.sessionId)
+        tracker.screen("A")
+        val sid = tracker.sessionId
+        tracker.flush()
+        assertEquals(sid, batches.single().getString("sid"))
+        tracker.reset()
+        assertEquals("", tracker.sessionId)
     }
 }

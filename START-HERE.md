@@ -3,20 +3,32 @@
 Read this first instead of exploring the code. It is short on purpose.
 
 ## What it is
-Metric Sensei Analytics for Android (Kotlin library, JitPack). Sends app events to ms-analytics' `/v1/app` and `/v1/errors`.
+Metric Sensei Analytics for Android (Kotlin library, JitPack). Sends app events to ms-analytics' `/v1/app` and `/v1/errors`,
+and (1.4.0) session replay wireframes to `/v1/app/replay`.
 
 ## Layout
-- `src/main/kotlin/` (`Tracker.kt` holds the logic), `build.gradle.kts`, `jitpack.yml`.
+- `src/main/kotlin/`: `Tracker.kt` (events logic, opt-out, reads `replay` from answers), `Replay.kt` (replay
+  controller: consent, settings, sampling, chunks, upload; no Android imports), `ReplayCapture.kt` (View tree walk,
+  tap observer), `Analytics.kt` (public API, threads, storage, network). `src/main/res/values/ids.xml`: `ms_unmask`.
+- `src/test/kotlin/`: `TrackerTest.kt`, `ReplayTest.kt` (ports the React Native SDK's replay tests);
+  `src/test/resources/hash_vectors.json` (copy of ms-analytics' shared sampling vectors).
 
 ## Build and tests
 - JDK 17 + Android SDK 35: `./gradlew assembleRelease lint test`.
+- Without the Android SDK (cloud containers can't reach dl.google.com): a scratch Gradle project with `kotlin("jvm")`,
+  `org.json:json` and `compileOnly("org.robolectric:android-all:14-robolectric-10818077")` compiles every file and runs
+  the JVM tests (add a stub `object R { object id { const val ms_unmask = 1 } }`). No lint that way.
 
 ## Release
-- Raise the version in all three places (README "Releasing"); the platform's next prod release
+- Raise the version in all four places (README "Releasing"); the platform's next prod release
   tags `v<version>` and JitPack builds it.
 
 ## Gotchas
-- Every field sent must be one ms-analytics reads; change both together.
+- Every field sent must be one ms-analytics reads; change both together. Every `put("name"` in `src/main` counts as
+  sent: build saved copies with `mapOf` or mark the line `// not sent`.
+- Never write recording data (frames, taps, chunks) to disk; only replay settings and the consent/opt-out flags.
+- Keep replay behaviour the same as the React Native (`src/replay.ts`) and Flutter (`replay_controller.dart`) SDKs.
+- Compose screens are one grey box (no Compose dependency); see the comment at the top of `ReplayCapture.kt`.
 
 ## Read next
 - `README.md`: Use, Delivery, Releasing.

@@ -42,6 +42,60 @@ recognised and counted once (the service answers "duplicate"). A 409 ("that batc
 Privacy: no advertising ID, Android ID or personal data is read. The visitor ID is random and kept in the app's
 private preferences; `reset()` forgets it. The app needs the INTERNET permission (included in the library's manifest).
 
+Opt-out: `Analytics.optOut()` drops every waiting event (and the queue file) and every unsent replay chunk, and
+nothing is tracked, sent or recorded until `Analytics.optIn()`. The choice is kept between app runs. Opting out keeps
+the visitor ID (`reset()` forgets it). `Analytics.visitorId()` returns the visitor ID (null before `configure()`), so
+a person's access or erasure request can name it; it waits at most 2 seconds for the SDK's worker, so call it off the
+main thread where you can.
+
+## Session replay
+Session replay (1.4.0) records what a screen looked like as a wireframe: boxes with their positions, colours and
+sizes, never pixels or screenshots. It is sent to `/v1/app/replay` and shown in Metric Sensei's session replay
+player next to the session's screens and events.
+
+It records only when all three hold:
+1. **Consent.** The app called `Analytics.setReplayConsent(true)` in this run or an earlier one (kept between runs).
+   Nothing is ever captured before that. `setReplayConsent(false)`, `optOut()` and `reset()` stop recording at once
+   and drop every chunk not yet sent.
+2. **The site's setting.** Session replay is switched on for the app's site (Data sources > Websites & Apps). The
+   setting reaches the app in the answer to its normal event batches; a first launch records nothing until an answer
+   says on. Only the setting is kept on the phone (private preferences), never recording data.
+3. **Sampling.** The session is in the site's sample (e.g. 25% of sessions), worked out from the session ID the same
+   way on every platform.
+
+```kotlin
+// After the person agreed (e.g. in your privacy or consent screen):
+Analytics.setReplayConsent(true)
+// A static label whose text may be shown in recordings (never personal data):
+Analytics.unmask(findViewById(R.id.screen_title))
+```
+
+Masking (all on the device, before anything leaves the screen walk):
+- All text is masked: a label is a box with no text. `Analytics.unmask(view)` (or the view tag string `"ms-unmask"`)
+  shows the text of that view and the views inside it. The site's "mask all text" setting overrides any unmask.
+- Text fields (`EditText`) are empty boxes and password fields "secure" boxes; they can never be unmasked.
+- Images are placeholder boxes. WebView, maps, video, camera previews, SurfaceView/TextureView and the on-screen
+  keyboard are grey boxes. Dialogs and other windows in front of the activity are not recorded (that second is
+  skipped).
+- Jetpack Compose: a Compose screen draws itself in one view the SDK can't look inside without the Compose library,
+  so the whole Compose area is one grey box (Views around it are recorded as usual).
+- Taps are recorded as positions only (when a finger goes down on the app's own window).
+
+Cadence and limits: at most one frame a second, only when the screen changed; a chunk is sent every 10 seconds or at
+30 frames, and when the app goes to the background. At most 3 unsent chunks wait in memory (the oldest go first),
+a chunk is at most 256 KB, and a session's recording stops after 300 chunks (about 50 minutes). Recording data is
+never written to disk: an app killed with chunks waiting loses them. When the service answers that a session should
+not be recorded (410) the SDK stops for that session; when the route is off (404) it stops for the app run;
+a refused chunk (400, 413) is dropped; offline or busy (408, 429, 5xx) is tried once more after 10 seconds (or the
+service's Retry-After, at most an hour), then dropped.
+
+Google Play data safety form, when replay is on for the app: declare **App activity > App interactions** (taps and
+screens viewed) and, if you unmask any text, **App activity > Other user-generated content** only if that text can
+hold what people wrote. Data is collected (sent off the device), not shared with third parties, encrypted in transit
+(HTTPS), used for **Analytics**, and the person can ask for it to be deleted (name the `visitorId()`). Collection is
+optional for the person when you ask for consent before calling `setReplayConsent(true)`. Events alone (without
+replay) are App activity > App interactions as before.
+
 If the SDK itself fails (the service refuses a batch), it sends Metric Sensei a short report to `/v1/errors` so we
 can fix it: at most 3 an app run, with the SDK version, the step, the error and the OS version. Never the visitor
 ID, events or anything about the person; being offline is never reported.
@@ -49,12 +103,18 @@ ID, events or anything about the person; being offline is never reported.
 MIT license.
 
 ## Build
-JDK 17 and the Android SDK (platform 35): `./gradlew assembleRelease lint test`. The logic is in `Tracker.kt`
-(plain Kotlin, no Android classes), so the unit tests in `src/test` run on the JVM.
+JDK 17 and the Android SDK (platform 35): `./gradlew assembleRelease lint test`. The logic is in `Tracker.kt` and
+`Replay.kt` (plain Kotlin, no Android classes), so the unit tests in `src/test` run on the JVM. `ReplayCapture.kt`
+(the screen walk and the tap observer) and `Analytics.kt` are the Android parts. `src/test/resources/hash_vectors.json`
+is a copy of ms-analytics' `tests/data/app_sdk/hash_vectors.json` (the shared sampling vectors): copy it again when
+that file changes.
 
 ## Releasing
-The version is written in three places that must agree: `version` in `build.gradle.kts` and both
-`put("sv", ...)` calls in `Tracker.kt` (ms-core `scripts/check-packages.py` fails otherwise). Raise it with any
+The version is written in four places that must agree: `version` in `build.gradle.kts`, both `put("sv", ...)` calls
+in `Tracker.kt` and the replay body's `put("sv", ...)` in `Replay.kt` (ms-core `scripts/check-packages.py` reads
+every one in `src/main` and fails when they differ). Raise it with any
 change. After the next prod release, ms-core `scripts/publish-packages.py` tags `v<version>` and JitPack builds
-that tag. Every field the SDK sends must be one ms-analytics' `/v1/app` or `/v1/errors` reads
-(ms-analytics `tests/test_app_sdk_contract.py` reads this repo's source).
+that tag. Every field the SDK sends must be one ms-analytics' `/v1/app`, `/v1/app/replay` or `/v1/errors` reads
+(ms-analytics `tests/test_app_sdk_contract.py` reads this repo's source and treats every `put("name"` in `src/main`
+as a sent field): build anything kept on the phone with `mapOf(...)` or mark its line `// not sent`. The wire
+contract for all four mobile SDKs is the project's `mobile-sdks/contract.md`.
