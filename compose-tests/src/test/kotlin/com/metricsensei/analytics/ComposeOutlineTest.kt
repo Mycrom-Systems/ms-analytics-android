@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.view.ViewGroup.LayoutParams
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -38,6 +40,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
@@ -343,6 +346,77 @@ class ComposeOutlineTest {
                 if (i == 3) assertFalse(ReplayPrivacy.tapAllowed(screen, 50.0, 350.0)) // where it was moved to
             }
         }
+    }
+
+    @Test
+    fun `what is in a private area that was moved out of its box isn't sent, and keeps no tap`() {
+        /** A private column of [texts], 40 points high each, moved 200 points down; the same without a size of its own. */
+        fun moved(texts: Int, hidden: Modifier) = read {
+            Box(Modifier.fillMaxSize()) {
+                Column { repeat(20) { Text("Row", Modifier.width(390.dp).height(40.dp)) } }
+                Column(hidden.offset(y = 200.dp)) { repeat(texts) { Text("Jane".repeat(it + 1), Modifier.height(40.dp)) } }
+            }
+        }
+        val spill = Modifier.layout { m, c -> val p = m.measure(c); layout(0, 0) { p.place(0, 0) } }
+        for (hidden in listOf(Modifier.size(300.dp, 100.dp).msPrivate(), Modifier.msPrivate().then(spill))) {
+            val one = moved(1, hidden)
+            val four = moved(4, hidden)
+            assertEquals(one.nodes, four.nodes)
+            assertTrue("${four.nodes}", four.nodes.count { it.k == "grey" } <= 1)
+            for (y in listOf(210.0, 290.0)) assertFalse("$y ${four.unseen}", ReplayPrivacy.tapAllowed(four, 2.0, y))
+            assertTrue(ReplayPrivacy.tapAllowed(four, 10.0, 500.0))
+        }
+    }
+
+    @Test
+    fun `nothing of a private View is sent, also not what sticks out of it or is in a field`() {
+        /** A View of 100 points high whose child, a video or camera view, sticks out of it at the bottom. */
+        val web = @Composable {
+            AndroidView({ context ->
+                FrameLayout(context).apply {
+                    clipChildren = false
+                    addView(SurfaceView(context), FrameLayout.LayoutParams(200, 80).apply { topMargin = 150 })
+                    addView(TextView(context).apply { text = "Jane Doe"; Analytics.unmask(this) })
+                }
+            }, Modifier.size(300.dp, 100.dp))
+        }
+        read { Column { web() } }.nodes.let { n -> assertTrue("$n", n.any { it.k == "grey" }) }
+        val screens = listOf<@Composable () -> Unit>(
+            { Column { Column(Modifier.msPrivate()) { web() }; Text("Next") } },
+            { Column(Modifier.height(300.dp).msPrivate().verticalScroll(ScrollState(0))) { Box(Modifier.height(320.dp)); web() } },
+        )
+        for ((i, content) in screens.withIndex()) {
+            val nodes = read(content = content).nodes
+            assertEquals("$i $nodes", 1, nodes.count { it.k == "grey" })
+            assertTrue("$i $nodes", nodes.none { it.tx != null })
+        }
+        val field = read {
+            BasicTextField("", {}, Modifier.size(300.dp, 100.dp), decorationBox = { inner ->
+                Box(Modifier.msPrivate()) { web() }
+                inner()
+            })
+        }.nodes
+        assertTrue("$field", field.none { it.k == "grey" || it.tx != null })
+        assertEquals("$field", 1, field.count { it.k == "input" })
+    }
+
+    @Test
+    fun `an area is grey when its private places are too many or take too long`() {
+        /** A private column moved out of its box, with [count] texts in it. */
+        fun places(count: Int) {
+            read { Column(Modifier.size(10.dp).msPrivate().offset(y = 20.dp)) { repeat(count) { Text("a", Modifier.requiredHeight(1.dp)) } } }
+        }
+        val room = 5000
+        places(200)
+        assertNotNull(ComposeOutline.read(composeView()!!, 0f, 0f, 1f, true, room))
+        var now = 0L
+        ComposeOutline.clock = { now += 100_000; now } // the 8 ms are used up inside the private place
+        assertNull(ComposeOutline.read(composeView()!!, 0f, 0f, 1f, true, room))
+        ComposeOutline.clock = { 0L }
+        places(400)
+        assertNull(ComposeOutline.read(composeView()!!, 0f, 0f, 1f, true, room))
+        read { Box(Modifier.size(390.dp, 800.dp).msPrivate()) { repeat(2100) { Text("a") } } } // all inside it
+        assertNull(ComposeOutline.read(composeView()!!, 0f, 0f, 1f, true, room))
     }
 
     @Test

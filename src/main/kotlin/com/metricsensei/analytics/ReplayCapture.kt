@@ -187,13 +187,7 @@ internal object ReplayCapture {
         }
         when {
             walk.outlines && !unseen && isCompose(view) && outline(walk, view, box) -> {
-                // Views placed inside Compose (AndroidView) are drawn on top, as anywhere else.
-                val area = walk.areas.last()
-                val start = walk.nodes.size
-                if (view is ViewGroup) visitChildren(walk, view, at, unmasked, false)
-                val width = (walk.width / walk.density).toDouble()
-                for (i in start until walk.nodes.size) walk.nodes[i] = ComposeOutline.onGrid(walk.nodes[i], width)
-                if (walk.nodes.size > start) hide(walk, area, start)
+                if (view is ViewGroup) visitPlaced(walk, view, at, unmasked, walk.areas.last())
                 return
             }
             isGrey(view) -> {
@@ -280,22 +274,46 @@ internal object ReplayCapture {
     }
 
     /**
-     * Takes away the Views from node [start] on that reach into a place Compose hides in [area] (`msPrivate()`), and puts
-     * the grey boxes of those places on top. All of the place counts: a View doesn't know what Compose scrolled out of
-     * view. A View's own box around the whole of it goes too: its colour may tell what was chosen.
+     * Adds the Views placed inside the Compose view [view], outlined as [area]: they are on top of it, as anywhere else.
+     * Compose keeps them in one group of its own; each is judged by itself.
      */
-    private fun hide(walk: Walk, area: ReplayOutline, start: Int) {
-        if (area.secret.isEmpty()) return
-        val places = area.nodes.filter { it.k == "grey" }
-        val views = walk.nodes.subList(start, walk.nodes.size)
-        val kept = views.filter { v ->
-            val (x, y, w, h) = v.uncut ?: listOf(v.x, v.y, v.w, v.h)
-            v.k == "grey" || area.secret.none { x < it.x + it.w && it.x < x + w && y < it.y + it.h && it.y < y + h }
+    private fun visitPlaced(walk: Walk, view: ViewGroup, at: Place, unmasked: Boolean, area: ReplayOutline) {
+        val inside = at.inside(view)
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
+            val group = child as? ViewGroup
+            if (group == null || group.visibility != View.VISIBLE || group.background != null || isGrey(group) || isPrivate(group)) {
+                visitPlaced(walk, child, inside, unmasked, area)
+                continue
+            }
+            val placed = inside.inside(group)
+            for (n in 0 until group.childCount) visitPlaced(walk, group.getChildAt(n), placed, unmasked, area)
         }
-        views.clear()
-        walk.nodes.removeAll(places.toSet())
-        walk.nodes.addAll(kept)
-        walk.nodes.addAll(places)
+    }
+
+    /**
+     * Adds [view], a child of [at], with its boxes on the outline's grid. When it, or anything in it, reaches into a place
+     * Compose hides in [area] (`msPrivate()`), nothing of it is sent, also not what sticks out of it, and no tap on it is
+     * kept. All of the place counts: a View doesn't know what Compose scrolled out of view. Its own box around the whole of
+     * a place goes too: its colour may tell what was chosen.
+     */
+    private fun visitPlaced(walk: Walk, view: View, at: Place, unmasked: Boolean, area: ReplayOutline) {
+        val start = walk.nodes.size
+        visit(walk, view, at, unmasked, false)
+        if (walk.nodes.size <= start) return
+        val added = walk.nodes.subList(start, walk.nodes.size)
+        val d = walk.density
+        val box = at.boxOf(view)
+        val own = listOf(box.left / d, box.top / d, box.width() / d, box.height() / d).map { it.toDouble() }
+        if (area.secret.isNotEmpty() && (added.map { it.uncut ?: listOf(it.x, it.y, it.w, it.h) } + listOf(own)).any { (x, y, w, h) ->
+                area.secret.any { x < it.x + it.w && it.x < x + w && y < it.y + it.h && it.y < y + h }
+            }
+        ) {
+            added.mapTo(walk.unseen) { ReplayNode("grey", it.x, it.y, it.w, it.h) }
+            added.clear()
+            return
+        }
+        for (i in added.indices) added[i] = ComposeOutline.onGrid(added[i], (walk.width / d).toDouble())
     }
 
     /** True for the view Jetpack Compose draws a screen in (or a part of one). */

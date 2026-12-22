@@ -77,7 +77,7 @@ internal object ComposeOutline {
      * What a Compose view shows: the [nodes] to send, and what the phone keeps to itself. [judged] is what a tap is judged
      * by, back to front: the same things where they really are, and an [ReplayOutline.UNKNOWN] for everything else Compose
      * tells about, though not what it is. [keys] are the pictures and the unknown things, as boxes: each could be one key
-     * of a keypad. [secret] is all of every private place and of what is in it, also what is scrolled out of view.
+     * of a keypad; and a grey box around all that a private place shows, also outside it: no tap there is kept. [secret] is all of every private place and of what is in it, also what is scrolled out of view.
      */
     class Read(
         val nodes: List<ReplayNode>, val judged: List<ReplayNode>, val keys: List<ReplayNode>,
@@ -158,14 +158,28 @@ internal object ComposeOutline {
     }
 
     /**
-     * Adds the private [node] as a grey box, and the places of everything in it: a list may have scrolled a View out of its
-     * own box, or the app may have moved it there. [outer] and [seen] are the private node it is in: all of it, and what shows.
+     * Notes the places of the private [node] and of everything in it, none of which is sent: a list may have scrolled a
+     * View out of its own box, or the app may have moved it there. No tap is kept on the area around all that shows.
      */
-    private fun hide(walk: Walk, node: SemanticsNode, dx: Float, dy: Float, outer: ReplayNode?, seen: Rect?) {
-        if (outer != null) {
-            walk.visits += 1
-            if (walk.visits > MAX_VISITS || clock() > walk.until) throw TooMuch()
-        }
+    private fun hide(walk: Walk, node: SemanticsNode, dx: Float, dy: Float) {
+        val shown = hide(walk, node, dx, dy, null) ?: return
+        if (walk.keys.size >= walk.room) throw TooMuch()
+        val d = walk.density
+        walk.keys.add(
+            ReplayNode(
+                "grey", ((shown.left + dx) / d).toDouble(), ((shown.top + dy) / d).toDouble(),
+                (shown.width / d).toDouble(), (shown.height / d).toDouble(),
+            ),
+        )
+    }
+
+    /**
+     * The same for [node] in a private node whose whole place is [outer] (null: it is the private one itself). Returns the
+     * rectangle in the window around what shows of it, or null when nothing does.
+     */
+    private fun hide(walk: Walk, node: SemanticsNode, dx: Float, dy: Float, outer: ReplayNode?): Rect? {
+        walk.visits += 1
+        if (walk.visits > MAX_VISITS || clock() > walk.until) throw TooMuch()
         val all = whole(node, walk.density, dx, dy)
         if (outer == null || all.x < outer.x || all.y < outer.y || all.x + all.w > outer.x + outer.w ||
             all.y + all.h > outer.y + outer.h
@@ -173,20 +187,26 @@ internal object ComposeOutline {
             if (walk.secret.size >= MAX_SECRET) throw TooMuch()
             walk.secret.add(all)
         }
-        val box = node.boundsInWindow
-        val sticksOut = seen == null || box.left < seen.left - 1 || box.top < seen.top - 1 ||
-            box.right > seen.right + 1 || box.bottom > seen.bottom + 1
-        if (box.width > 0 && box.height > 0 && sticksOut) {
-            if (walk.nodes.size >= walk.room) throw TooMuch()
-            val d = walk.density
-            val grey = ReplayNode(
-                "grey", ((box.left + dx) / d).toDouble(), ((box.top + dy) / d).toDouble(),
-                (box.width / d).toDouble(), (box.height / d).toDouble(),
-            )
-            walk.nodes.add(onGrid(grey, walk.window))
-            walk.judged.add(grey)
+        var shown = node.boundsInWindow.takeIf { it.width > 0 && it.height > 0 }
+        for (child in node.children) {
+            val more = hide(walk, child, dx, dy, outer ?: all) ?: continue
+            shown = shown?.let {
+                Rect(min(it.left, more.left), min(it.top, more.top), max(it.right, more.right), max(it.bottom, more.bottom))
+            } ?: more
         }
-        for (child in node.children) hide(walk, child, dx, dy, outer ?: all, seen ?: box)
+        return shown
+    }
+
+    /** True when the app hides what is in [node]: marked private, or taken from accessibility services. */
+    private fun isPrivate(node: SemanticsNode) = node.config.let { PrivateKey in it || it.isClearingSemantics }
+
+    /** Notes the private places in the field [node]: nothing else in it is looked at. */
+    private fun hideInField(walk: Walk, node: SemanticsNode, dx: Float, dy: Float) {
+        for (child in node.children) {
+            walk.visits += 1
+            if (walk.visits > MAX_VISITS || clock() > walk.until) throw TooMuch()
+            if (isPrivate(child)) hide(walk, child, dx, dy) else hideInField(walk, child, dx, dy)
+        }
     }
 
     /** Adds [node] and, unless it is a leaf kind, what is in it. ([dx], [dy]) moves them to where the walk found the root. */
@@ -232,9 +252,14 @@ internal object ComposeOutline {
         val editable = SemanticsProperties.EditableText in has || SemanticsActions.SetText in has
         when {
             // Hidden from accessibility services with clearAndSetSemantics: what is really there isn't known.
-            PrivateKey in has || has.isClearingSemantics -> return hide(walk, node, dx, dy, null, null)
-            SemanticsProperties.Password in has -> return addField("secure")
-            editable -> return addField("input")
+            isPrivate(node) -> {
+                add(place("grey"))
+                return hide(walk, node, dx, dy)
+            }
+            SemanticsProperties.Password in has || editable -> {
+                addField(if (SemanticsProperties.Password in has) "secure" else "input")
+                return hideInField(walk, node, dx, dy)
+            }
         }
         val before = walk.judged.size
         if (SemanticsActions.OnClick in has) add(place("box", bg = BUTTON, r = 8.0))
