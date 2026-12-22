@@ -18,17 +18,17 @@ import kotlin.math.min
 internal object ReplayPrivacy {
     /** A key is at least this big and at most this big, in points (bigger things are cards or photos). */
     private const val MIN_W = 4.0
-    private const val MAX_W = 160.0
+    private const val MAX_W = 360.0
     private const val MIN_H = 8.0
-    private const val MAX_H = 100.0
+    private const val MAX_H = 160.0
     /** Centres this close, in points, are in the same row or column. */
     private const val NEAR = 8.0
-    /** Fewest keys that make a keypad; a pad has at least the digits 1 to 9. */
-    private const val MIN_KEYS = 9
+    /** Fewest keys that make a keypad: the digits 1 to 9, less one that is made differently (a 1 without letters). */
+    private const val MIN_KEYS = 8
     /** This many keys in one row are a row of digits, a letter keyboard or a calendar. */
     private const val LONG_ROW = 7
     /** Rows of one keypad are at most this far apart, in points. */
-    private const val MAX_PITCH = 160.0
+    private const val MAX_PITCH = 220.0
 
     /** A rectangle in screen points: left, top, right and bottom. */
     private class Area(val l: Double, val t: Double, val r: Double, val b: Double) {
@@ -69,7 +69,7 @@ internal object ReplayPrivacy {
      * drawn there without saying so could be a keypad.
      */
     fun tapAllowed(screen: ReplaySnapshot, x: Double, y: Double): Boolean =
-        screen.whole && tapAllowed(hideKeypads(screen.nodes), x, y) &&
+        screen.whole && tapAllowed(hideKeypads(screen.nodes + screen.unseen), x, y) &&
             screen.outlines.all { o -> !covers(o.area, x, y) || o.nodes.any { covers(it, x, y) } }
 
     /** True when ([x], [y]) is on [n]. */

@@ -92,7 +92,8 @@ internal data class ReplayNode(
 /**
  * What one capture saw: the nodes (back to front) and the screen's width and height in points (dp). [whole] is false
  * when a limit cut it short: a keypad or a private area may be missing, so no tap may be judged by it. [outlines] are
- * the Compose areas shown as outlines; their nodes are in [nodes] too.
+ * the Compose areas shown as outlines; their nodes are in [nodes] too. [unseen] is what takes touches without being
+ * seen (in a transparent view, or drawn in a way that can't be told): never sent.
  */
 internal class ReplaySnapshot(
     val nodes: List<ReplayNode>,
@@ -100,6 +101,7 @@ internal class ReplaySnapshot(
     val height: Double,
     val whole: Boolean = true,
     val outlines: List<ReplayOutline> = emptyList(),
+    val unseen: List<ReplayNode> = emptyList(),
 )
 
 /** One area shown as an outline: the [area] itself (its background) and the nodes found in it. */
@@ -278,7 +280,8 @@ internal class ReplayController(
         this.app = app
         endpoint = "$host/v1/app/replay"
         if (saved != null) {
-            settings = saved.first
+            // Text stays hidden, and Compose grey, until the site answers in this run: it may have been switched off since.
+            settings = saved.first?.copy(maskText = true, outlines = false)
             consent = saved.second
         }
     }

@@ -4,6 +4,7 @@ package com.metricsensei.analytics
 
 import android.app.Activity
 import android.graphics.Color
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -22,6 +23,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
@@ -49,13 +51,12 @@ class ReplayCaptureTest {
         return ReplayCapture.capture(activity, maskText = false, outlines = true)!!
     }
 
-    /** The top of [root] on the screen (below the title bar), in points. */
-    private val top: Double get() = IntArray(2).also(root::getLocationOnScreen)[1].toDouble()
+    /** The top of [root] in the window (below the title bar), in points. */
+    private val top: Double get() = IntArray(2).also(root::getLocationInWindow)[1].toDouble()
 
     /** True when a tap at ([x], [y]) inside [root] would be recorded. */
     private fun tapKept(x: Double, y: Double): Boolean {
-        val screen = read()
-        return ReplayPrivacy.tapAllowed(screen, x, top + y)
+        return ReplayPrivacy.tapAllowed(read(), x, top + y)
     }
 
     @Test
@@ -100,6 +101,90 @@ class ReplayCaptureTest {
         assertFalse(tapKept(85.0, 340.0))
         assertFalse(tapKept(195.0, 610.0))
         assertTrue(tapKept(200.0, 110.0))
+    }
+
+    @Test
+    fun `taps and places are the window's, wherever the window is on the screen`() {
+        Analytics.markPrivate(place(View(activity), 0, 600, 390, 100))
+        val before = read().nodes.map { it.k to it.y }
+        // The lower half of a split screen: the window starts further down the screen.
+        val info = activity.window.decorView.rootView
+        ReflectionHelpers.setField(ReflectionHelpers.getField<Any>(info, "mAttachInfo"), "mWindowTop", 422)
+        assertEquals(422, IntArray(2).also(info::getLocationOnScreen)[1])
+        assertEquals(before, read().nodes.map { it.k to it.y })
+        assertFalse(tapKept(100.0, 650.0))
+        var seen: Pair<Double, Double>? = null
+        val observer = ReplayTapObserver(activity.window.callback, 1f) { x, y -> seen = x to y }
+        val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 100f, 650f + 422f, 0) // on the screen
+        down.offsetLocation(0f, -422f) // as Android hands it to the window
+        observer.dispatchTouchEvent(down)
+        assertEquals(100.0 to 650.0, seen)
+    }
+
+    @Test
+    fun `a scaled, turned or moved view is where it shows`() {
+        val scaled = place(FrameLayout(activity).apply { scaleX = 2f; scaleY = 2f }, 100, 100, 100, 100)
+        Analytics.markPrivate(place(View(activity), 50, 50, 50, 50, scaled))
+        val grey = read().nodes.single { it.k == "grey" }
+        // Scaling grows a view around its middle (150, 150): its right lower quarter is now 150 to 250.
+        assertEquals(listOf(150.0, top + 150, 100.0, 100.0), listOf(grey.x, grey.y, grey.w, grey.h))
+        assertFalse(tapKept(240.0, 240.0))
+        assertTrue(tapKept(60.0, 60.0))
+    }
+
+    @Test
+    fun `a private view or a PIN pad in a transparent parent still keeps its taps out, and nothing of it is sent`() {
+        val clear = place(FrameLayout(activity).apply { alpha = 0f }, 0, 0, 390, 600)
+        for (i in 0 until 9) {
+            place(Button(activity).apply { text = "${i + 1}" }, 45 + i % 3 * 110, 20 + i / 3 * 90, 80, 80, clear)
+        }
+        Analytics.markPrivate(place(View(activity), 0, 500, 100, 100, clear))
+        assertFalse(tapKept(85.0, 60.0))
+        assertFalse(tapKept(50.0, 550.0))
+        assertTrue(read().nodes.none { it.y >= top && it.k == "text" })
+    }
+
+    @Test
+    fun `a private view that sticks out of a parent without a size is seen`() {
+        val empty = place(FrameLayout(activity).apply { clipChildren = false }, 0, 0, 0, 0)
+        val inside = View(activity).apply { layoutParams = FrameLayout.LayoutParams(100, 100) }
+        Analytics.markPrivate(inside)
+        empty.addView(inside)
+        read()
+        inside.layout(0, 0, 100, 100)
+        assertTrue(ReplayCapture.capture(activity, maskText = false, outlines = true)!!.nodes.any { it.k == "grey" })
+    }
+
+    @Test
+    fun `a pad the app draws itself on one view keeps no tap`() {
+        place(object : View(activity) {}, 0, 0, 300, 300)
+        assertFalse(tapKept(150.0, 150.0))
+        assertTrue(read().nodes.none { it.k == "grey" })
+        assertTrue(tapKept(150.0, 400.0))
+    }
+
+    @Test
+    fun `private wins over unmask on any level`() {
+        val outer = place(FrameLayout(activity), 0, 0, 300, 300)
+        val inner = place(FrameLayout(activity), 0, 0, 300, 100, outer)
+        place(TextView(activity).apply { text = "Diagnosis" }, 0, 0, 300, 50, inner)
+        Analytics.unmask(outer)
+        Analytics.markPrivate(inner)
+        assertTrue(read().nodes.none { it.tx != null && it.y >= top })
+        outer.removeView(inner)
+        val asked = place(FrameLayout(activity), 0, 0, 300, 100, outer)
+        place(TextView(activity).apply { text = "Diagnosis" }, 0, 0, 300, 50, asked)
+        Analytics.markPrivate(outer)
+        Analytics.unmask(asked)
+        assertTrue(read().nodes.none { it.tx != null && it.y >= top })
+    }
+
+    @Test
+    fun `a screen with too much on it is one grey box`() {
+        repeat(ReplayCapture.MAX_NODES) { place(TextView(activity), it % 300, it, 10, 10) }
+        val screen = read()
+        assertFalse(screen.whole)
+        assertEquals(listOf("grey"), screen.nodes.map { it.k })
     }
 
     @Test

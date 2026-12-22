@@ -70,14 +70,14 @@ internal object ComposeOutline {
     }
 
     /**
-     * The outline of [view] (a Compose view whose left top corner is at [left], [top] pixels on the screen), back to
+     * The outline of [view] (a Compose view whose left top corner is at [left], [top] pixels in the window), back to
      * front, or null when it can't be read, takes too long or needs more than [room] nodes. [showText] false means no
      * text is read at all. Main thread only.
      */
     fun read(view: View, left: Float, top: Float, density: Float, showText: Boolean, room: Int): List<ReplayNode>? = try {
         val root = (view as RootForTest).semanticsOwner.unmergedRootSemanticsNode
         val walk = Walk(density, showText, room)
-        // Boxes come in the window's coordinates: move them by where the root really is on the screen.
+        // Boxes come in the window's coordinates: move them by where the walk found the root.
         val origin = root.positionInWindow
         for (child in root.children) visit(walk, child, left - origin.x, top - origin.y)
         walk.nodes
@@ -86,7 +86,7 @@ internal object ComposeOutline {
         null
     }
 
-    /** Adds [node] and, unless it is a leaf kind, what is in it. ([dx], [dy]) moves window pixels to screen pixels. */
+    /** Adds [node] and, unless it is a leaf kind, what is in it. ([dx], [dy]) moves them to where the walk found the root. */
     private fun visit(walk: Walk, node: SemanticsNode, dx: Float, dy: Float) {
         walk.visits += 1
         if (walk.visits > MAX_VISITS || clock() > walk.until) throw TooMuch()

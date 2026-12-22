@@ -27,6 +27,8 @@ class ReplayTest {
     private var sid = sid42
     private var captures = 0
     private var counter = 0
+    /** Whether the last capture was asked for outlines. */
+    private var askedOutlines: Boolean? = null
     /** What the fake capture returns next; a function so each call can differ. */
     private var frame: () -> ReplaySnapshot? = { screenWith("label ${counter++}") }
     private val sent = mutableListOf<Sent>()
@@ -53,6 +55,7 @@ class ReplayTest {
             clock = { now },
             capture = {
                 captures += 1
+                askedOutlines = it.outlines
                 frame()
             },
             send = { url, body ->
@@ -67,6 +70,7 @@ class ReplayTest {
             randomHex = { n -> "1".repeat(n) },
         )
         r.configure("MS-APP00001", "com.acme.shop", "https://h", settings to consent)
+        settings?.let { r.applySettings(JSONObject(it.toSaved())) } // the site's answer in this run
         r.setScreen("Home")
         return r
     }
@@ -486,6 +490,28 @@ class ReplayTest {
         )
         assertEquals(listOf("Hello", null, null, null), ReplayController.clean(raw, false).map { it.tx })
         assertTrue(ReplayController.clean(raw, true).all { it.tx == null })
+    }
+
+    @Test
+    fun `text stays hidden after a launch until the site answers`() {
+        replay = make(null, true)
+        replay.configure("MS-APP00001", "com.acme.shop", "https://h", settings(100) to true)
+        run(11)
+        assertFalse(sent.single().body.toString().contains("label"))
+        replay.applySettings(on)
+        run(11)
+        assertTrue(sent.last().body.toString().contains("label"))
+    }
+
+    @Test
+    fun `Compose stays grey after a launch until the site answers`() {
+        replay = make(null, true)
+        replay.configure("MS-APP00001", "com.acme.shop", "https://h", settings(100)!!.copy(outlines = true) to true)
+        run(1)
+        assertEquals(false, askedOutlines)
+        replay.applySettings(JSONObject(on.toString()).put("outlines", true))
+        run(2)
+        assertEquals(true, askedOutlines)
     }
 
     @Test
