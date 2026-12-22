@@ -237,6 +237,8 @@ internal class ReplayController(
     /** The site's settings; also read on the main thread ([tapSettings]). */
     @Volatile
     private var settings: ReplaySettings? = null
+    /** True once the site answered in this run: settings kept from an earlier one don't allow taps. */
+    private var answered = false
     private var consent = false
     private var optedOut = false
     /** True after a 404: the route is off, so nothing more is recorded in this app run. */
@@ -276,6 +278,7 @@ internal class ReplayController(
      */
     fun configure(site: String, app: String, host: String, saved: Pair<ReplaySettings?, Boolean>? = null) {
         if (this.site.isNotEmpty() && (site != this.site || app != this.app)) drop()
+        if (site != this.site) answered = false
         this.site = site
         this.app = app
         endpoint = "$host/v1/app/replay"
@@ -297,6 +300,7 @@ internal class ReplayController(
     fun applySettings(raw: JSONObject?) {
         val next = ReplaySettings.parse(raw)
         settings = next
+        answered = true
         prefs.saveSettings(next?.toSaved())
         if (next == null || !next.on) drop()
     }
@@ -337,7 +341,7 @@ internal class ReplayController(
      */
     fun addTap(x: Double, y: Double, at: Long, screen: ReplaySnapshot) {
         val chunk = open ?: return
-        if (!ReplayPrivacy.tapAllowed(screen, x, y)) return
+        if (!answered || !ReplayPrivacy.tapAllowed(screen, x, y)) return
         val px = round(x) ?: return
         val py = round(y) ?: return
         if (!recordingNow() || open !== chunk || chunk.taps.length() >= MAX_TAPS) return
@@ -401,7 +405,9 @@ internal class ReplayController(
         if (gen != generation || !recordingNow()) return
         val s = settings ?: return
         if (shot.outlines.isNotEmpty() && !s.outlines) return // switched off meanwhile
+        // Too much on it to look for keypads: one grey box, like a screen that was cut short.
         val nodes = ReplayPrivacy.hideKeypads(clean(shot.nodes, s.maskText))
+            ?: listOf(ReplayNode("grey", 0.0, 0.0, shot.width, shot.height))
         screenW = round(shot.width) ?: 0.0
         screenH = round(shot.height) ?: 0.0
         val n = nodesJson(nodes)

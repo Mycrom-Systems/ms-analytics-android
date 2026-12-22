@@ -442,6 +442,36 @@ class ReplayTest {
     }
 
     @Test
+    fun `no tap is kept before the site answered in this run`() {
+        replay = make(null, true)
+        replay.configure("MS-APP00001", "com.acme.shop", "https://h", settings(100) to true) // from an earlier run
+        run(2)
+        tap(100.0, 100.0)
+        replay.applySettings(JSONObject().put("on", true).put("sample", 100))
+        tap(200.0, 100.0)
+        assertEquals(listOf(200.0), sentTaps())
+    }
+
+    /** [n] labels in no order at all: every row asks for another grid, the most work there is. */
+    private fun jumble(n: Int): List<ReplayNode> {
+        val random = java.util.Random(7)
+        return List(n) {
+            ReplayNode("text", random.nextDouble() * 300, random.nextDouble() * 800, 10 + random.nextDouble() * 80, 16.0)
+        }
+    }
+
+    @Test
+    fun `a screen with too much to look through for keypads is grey and keeps no tap`() {
+        assertNull(ReplayPrivacy.hideKeypads(jumble(400)))
+        frame = { screenOf(jumble(390)) }
+        run(2)
+        tap(200.0, 100.0, screenOf(jumble(390)))
+        assertEquals(emptyList<Double>(), sentTaps())
+        val nodes = sent[0].body.getJSONArray("frames").getJSONObject(0).getJSONArray("n")
+        assertEquals(listOf("grey"), List(nodes.length()) { nodes.getJSONObject(it).getString("k") })
+    }
+
+    @Test
     fun `the shared cases of which taps are kept`() {
         val cases = JSONObject(javaClass.classLoader!!.getResource("tap_vectors.json")!!.readText()).getJSONArray("cases")
         assertTrue(cases.length() >= 10)
@@ -453,7 +483,7 @@ class ReplayTest {
                     val n = list.getJSONObject(it)
                     ReplayNode(n.getString("k"), n.getDouble("x"), n.getDouble("y"), n.getDouble("w"), n.getDouble("h"))
                 },
-            )
+            )!!
             val taps = case.getJSONArray("taps")
             for (j in 0 until taps.length()) {
                 val t = taps.getJSONObject(j)

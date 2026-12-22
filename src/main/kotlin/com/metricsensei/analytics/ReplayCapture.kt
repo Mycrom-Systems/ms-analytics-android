@@ -81,7 +81,7 @@ internal object ReplayCapture {
      */
     val GREY_NAMES = setOf(
         "MapView", "GoogleMap", "PlayerView", "StyledPlayerView", "VideoView", "CameraView", "PreviewView",
-        "GLSurfaceView", "AdView", "NativeAdView", "AndroidComposeView",
+        "GLSurfaceView", "AdView", "NativeAdView", "AndroidComposeView", "KeyboardView",
     )
 
     /** Per view class: true when the class (or a superclass) is in [GREY_NAMES]. Touched on the main thread only. */
@@ -99,7 +99,8 @@ internal object ReplayCapture {
         var outside = 0
 
         /** True once a limit stopped the walk. */
-        val full: Boolean get() = nodes.size >= MAX_NODES || visits >= MAX_VISITS || outside >= MAX_OUTSIDE
+        val full: Boolean
+            get() = nodes.size >= MAX_NODES || unseen.size >= MAX_NODES || visits >= MAX_VISITS || outside >= MAX_OUTSIDE
     }
 
     /**
@@ -219,6 +220,9 @@ internal object ReplayCapture {
                 }
                 if (drawsItself(view) && box.width() > CANVAS * walk.density && box.height() > CANVAS * walk.density) {
                     add(walk, "grey", box, unseen = true)
+                } else if (bg == null && (drawsItself(view) || (isLeaf(view) && view.background != null))) {
+                    // Something is drawn here that has no colour to send. It could be one key of a keypad.
+                    add(walk, "box", box, unseen = true)
                 }
             }
         }
@@ -240,8 +244,10 @@ internal object ReplayCapture {
      * keypad. Also what a Compose area looks like when its class was renamed after all.
      */
     private fun drawsItself(view: View): Boolean =
-        !view.willNotDraw() && (view !is ViewGroup || view.childCount == 0) &&
-            KNOWN_PACKAGES.none { view.javaClass.name.startsWith(it) }
+        !view.willNotDraw() && isLeaf(view) && KNOWN_PACKAGES.none { view.javaClass.name.startsWith(it) }
+
+    /** True when [view] has nothing in it. */
+    private fun isLeaf(view: View): Boolean = view !is ViewGroup || view.childCount == 0
 
     /**
      * Adds the outline of the Compose view [view] on a white background. False, with nothing added, when it can't be
