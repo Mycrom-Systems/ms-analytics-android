@@ -204,7 +204,9 @@ internal object ReplayPrivacy {
         }
         if (keys + min(alone.size, 1) < MIN_KEYS) return null
         val pad = around(cellsIn(block.map { rows[it] }, columns), step / 2, pitch)
-        return if (alone.isEmpty()) pad else pad.with(around(cellsIn(alone, columns), NEAR, NEAR))
+        // None when the key stands right on the edge of its column, where the two ways of measuring can differ.
+        val loners = cellsIn(alone, columns)
+        return if (loners.isEmpty()) pad else pad.with(around(loners, NEAR, NEAR))
     }
 
     /** How many of [columns] have a centre of [xs] in them; both are sorted. Plain loops: it runs for every row and grid. */
