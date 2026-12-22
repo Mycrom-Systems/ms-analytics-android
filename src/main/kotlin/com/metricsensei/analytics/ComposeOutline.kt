@@ -19,6 +19,7 @@ package com.metricsensei.analytics
 import android.view.View
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -57,6 +58,8 @@ internal object ComposeOutline {
     const val MAX_NANOS = 8_000_000L
     /** The most semantics nodes looked at. */
     private const val MAX_VISITS = 2000
+    /** The most places of private things: each is compared with every View in the area. */
+    private const val MAX_SECRET = 300
     /** Everything in an outline begins and ends at a multiple of this many points. */
     private const val STEP = 16.0
     /** How high every field is, in points. */
@@ -74,7 +77,7 @@ internal object ComposeOutline {
      * What a Compose view shows: the [nodes] to send, and what the phone keeps to itself. [judged] is what a tap is judged
      * by, back to front: the same things where they really are, and an [ReplayOutline.UNKNOWN] for everything else Compose
      * tells about, though not what it is. [keys] are the pictures and the unknown things, as boxes: each could be one key
-     * of a keypad. [secret] is all of every private place, also what is scrolled out of view.
+     * of a keypad. [secret] is all of every private place and of what is in it, also what is scrolled out of view.
      */
     class Read(
         val nodes: List<ReplayNode>, val judged: List<ReplayNode>, val keys: List<ReplayNode>,
@@ -130,7 +133,8 @@ internal object ComposeOutline {
 
     /**
      * All of [node] in points, also what is scrolled out of view, as a grey box. A View placed in it has the size it had
-     * before the app scaled or turned it, so both sizes count. ([dx], [dy]) as in [visit].
+     * before the app scaled or turned it, so both sizes count. ([dx], [dy]) as in [visit]. Gives up when Compose can't
+     * tell: nothing could be hidden by such a place.
      */
     private fun whole(node: SemanticsNode, density: Float, dx: Float, dy: Float): ReplayNode {
         val at = node.positionInWindow
@@ -145,11 +149,44 @@ internal object ComposeOutline {
         val corners = listOf(at, at + Offset(w, h), at + right, at + down, at + right + down)
         val xs = corners.map { it.x } + if (shown.isEmpty) emptyList() else listOf(shown.left, shown.right)
         val ys = corners.map { it.y } + if (shown.isEmpty) emptyList() else listOf(shown.top, shown.bottom)
+        if ((xs + ys).any { !it.isFinite() }) throw TooMuch()
         return ReplayNode(
             "grey", ((xs.minOf { it } + dx) / density).toDouble(), ((ys.minOf { it } + dy) / density).toDouble(),
             ((xs.maxOf { it } - xs.minOf { it }) / density).toDouble(),
             ((ys.maxOf { it } - ys.minOf { it }) / density).toDouble(),
         )
+    }
+
+    /**
+     * Adds the private [node] as a grey box, and the places of everything in it: a list may have scrolled a View out of its
+     * own box, or the app may have moved it there. [outer] and [seen] are the private node it is in: all of it, and what shows.
+     */
+    private fun hide(walk: Walk, node: SemanticsNode, dx: Float, dy: Float, outer: ReplayNode?, seen: Rect?) {
+        if (outer != null) {
+            walk.visits += 1
+            if (walk.visits > MAX_VISITS || clock() > walk.until) throw TooMuch()
+        }
+        val all = whole(node, walk.density, dx, dy)
+        if (outer == null || all.x < outer.x || all.y < outer.y || all.x + all.w > outer.x + outer.w ||
+            all.y + all.h > outer.y + outer.h
+        ) {
+            if (walk.secret.size >= MAX_SECRET) throw TooMuch()
+            walk.secret.add(all)
+        }
+        val box = node.boundsInWindow
+        val sticksOut = seen == null || box.left < seen.left - 1 || box.top < seen.top - 1 ||
+            box.right > seen.right + 1 || box.bottom > seen.bottom + 1
+        if (box.width > 0 && box.height > 0 && sticksOut) {
+            if (walk.nodes.size >= walk.room) throw TooMuch()
+            val d = walk.density
+            val grey = ReplayNode(
+                "grey", ((box.left + dx) / d).toDouble(), ((box.top + dy) / d).toDouble(),
+                (box.width / d).toDouble(), (box.height / d).toDouble(),
+            )
+            walk.nodes.add(onGrid(grey, walk.window))
+            walk.judged.add(grey)
+        }
+        for (child in node.children) hide(walk, child, dx, dy, outer ?: all, seen ?: box)
     }
 
     /** Adds [node] and, unless it is a leaf kind, what is in it. ([dx], [dy]) moves them to where the walk found the root. */
@@ -195,10 +232,7 @@ internal object ComposeOutline {
         val editable = SemanticsProperties.EditableText in has || SemanticsActions.SetText in has
         when {
             // Hidden from accessibility services with clearAndSetSemantics: what is really there isn't known.
-            PrivateKey in has || has.isClearingSemantics -> {
-                walk.secret.add(whole(node, d, dx, dy))
-                return add(place("grey"))
-            }
+            PrivateKey in has || has.isClearingSemantics -> return hide(walk, node, dx, dy, null, null)
             SemanticsProperties.Password in has -> return addField("secure")
             editable -> return addField("input")
         }

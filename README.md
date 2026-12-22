@@ -106,7 +106,7 @@ With "Show SwiftUI and Compose screens" on (off by default), a Compose area is r
 boxes for its buttons, pictures and fields. What leaves the phone:
 - A text is a bar, never its characters. The left and right of bars, boxes and pictures are rounded outwards, so a width
   doesn't give the words away. `Modifier.msUnmask()` on a `Text` shows the
-  words of that one text. Use it only for fixed words such as a heading, never for a name, a message or account details. The
+  words of that one text, at their exact width. Use it only for fixed words such as a heading, never for a name, a message or account details. The
   site's "hide all text" setting overrides it.
 - A field someone types in is one empty box as wide as the Compose area, the same empty or full. Nothing in it is looked
   at. What stands beside or under a field that grows still moves with it, and hints at how much was typed: mark such a
@@ -115,6 +115,7 @@ boxes for its buttons, pictures and fields. What leaves the phone:
   no tap recorded.
 - Content descriptions, states (checked, selected, progress) and test tags are never read. A composable that clears its
   semantics is a grey box. Compose doesn't tell its colours, but Android Views in it show their background colour.
+- A tap on an Android View inside Compose, or on something Compose has only a description or a test tag of, is dropped.
 - A tap is kept only on a text, button, row or picture up to 72 points high, not over a picture that is higher. Anything
   higher could be a drawn keypad. A pad drawn row by row isn't noticed when each row can be tapped: it looks like a list,
   and taps on it are recorded. Mark it private.

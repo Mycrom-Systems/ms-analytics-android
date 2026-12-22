@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.Button
@@ -273,6 +274,7 @@ class ComposeOutlineTest {
         }
         val open = read { Column { form(); Text("Next") } }
         assertTrue(open.nodes.any { it.tx == "Jane Doe" } && open.nodes.any { it.k == "input" })
+        assertFalse(ReplayPrivacy.tapAllowed(open, 20.0, 10.0)) // Compose doesn't tell what a View is
         for (hidden in listOf(Modifier.msPrivate(), Modifier.clearAndSetSemantics {})) {
             val screen = read { Column { Column(hidden) { form() }; Text("Next") } }
             assertEquals(1, screen.nodes.count { it.k == "grey" })
@@ -309,6 +311,36 @@ class ComposeOutlineTest {
                 val nodes = scrolled(by, hidden).nodes
                 assertTrue("$by $nodes", nodes.none { it.k == "input" || it.tx != null || it.bg == "#00ff00" })
                 assertEquals("$by $nodes", 2, nodes.count { it.k == "text" })
+            }
+        }
+    }
+
+    @Test
+    fun `a private list hides the Views it scrolled out of its own box`() {
+        /** A card form of 100 points high written with Android Views. */
+        val form = @Composable {
+            AndroidView({ context ->
+                LinearLayout(context).apply {
+                    setBackgroundColor(android.graphics.Color.GREEN)
+                    addView(TextView(context).apply { text = "Jane Doe"; Analytics.unmask(this) })
+                    addView(EditText(context).apply { setText("4111 1111") })
+                }
+            }, Modifier.size(300.dp, 100.dp))
+        }
+        for (hidden in listOf(Modifier.msPrivate(), Modifier.clearAndSetSemantics {})) {
+            val screens = listOf<@Composable () -> Unit>(
+                // Above the box, below it, in a lazy list, and moved out of it.
+                { Column(Modifier.height(300.dp).then(hidden).verticalScroll(ScrollState(110))) { form(); Box(Modifier.height(900.dp)) } },
+                { Column(Modifier.height(300.dp).then(hidden).verticalScroll(ScrollState(0))) { Box(Modifier.height(320.dp)); form() } },
+                { LazyColumn(Modifier.height(300.dp).then(hidden), LazyListState(0, 60)) { items(9) { form() } } },
+                { Box(Modifier.size(300.dp, 100.dp).then(hidden).offset(y = 150.dp)) { form() } },
+            )
+            for ((i, content) in screens.withIndex()) {
+                val screen = read { Column(Modifier.fillMaxSize()) { Text("Card", Modifier.height(150.dp)); content() } }
+                val nodes = screen.nodes
+                assertTrue("$i $nodes", nodes.none { it.k == "input" || it.tx != null || it.bg == "#00ff00" })
+                assertEquals("$i $nodes", 1, nodes.count { it.k == "text" })
+                if (i == 3) assertFalse(ReplayPrivacy.tapAllowed(screen, 50.0, 350.0)) // where it was moved to
             }
         }
     }
