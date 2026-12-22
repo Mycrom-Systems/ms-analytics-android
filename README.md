@@ -74,7 +74,8 @@ Analytics.unmask(findViewById(R.id.screen_title))
 
 Masking (all on the device, before anything leaves the screen walk):
 - All text is masked: a label is a box with no text. `Analytics.unmask(view)` (or the view tag string `"ms-unmask"`)
-  shows the text of that view and the views inside it. The site's "mask all text" setting overrides any unmask.
+  shows the text of that view and the views inside it. The site's "mask all text" setting overrides any unmask,
+  and after an app start no text is sent until the service has answered with the site's settings.
 - `Analytics.markPrivate(view)` (or the view tag string `"ms-private"`) hides a view and everything in it: one grey
   box, nothing in it is read and no tap on it is recorded. It wins over any unmask.
 - A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
@@ -87,7 +88,9 @@ Masking (all on the device, before anything leaves the screen walk):
   so the whole Compose area is one grey box (Views around it are recorded as usual).
 - Taps are recorded as positions only (when a finger goes down on the app's own window). A tap on anything grey (a
   keypad, a private area, a web view, a map, Compose) is dropped. The screen is read at the touch itself, so this also
-  holds for the first tap on a PIN pad that has just opened.
+  holds for the first tap on a PIN pad that has just opened. Taps on a transparent keypad, and on a big custom view that
+  draws itself (its class is the app's own and it has no views in it), are dropped as well.
+- A screen with 400 boxes or more is one grey box and keeps no tap.
 
 Cadence and limits: at most one frame a second, only when the screen changed; a chunk is sent every 10 seconds or at
 30 frames, and when the app goes to the background. At most 3 unsent chunks wait in memory (the oldest go first),

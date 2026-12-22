@@ -67,6 +67,7 @@ class ReplayTest {
             randomHex = { n -> "1".repeat(n) },
         )
         r.configure("MS-APP00001", "com.acme.shop", "https://h", settings to consent)
+        settings?.let { r.applySettings(JSONObject(it.toSaved())) } // the site's answer in this run
         r.setScreen("Home")
         return r
     }
@@ -486,6 +487,17 @@ class ReplayTest {
         )
         assertEquals(listOf("Hello", null, null, null), ReplayController.clean(raw, false).map { it.tx })
         assertTrue(ReplayController.clean(raw, true).all { it.tx == null })
+    }
+
+    @Test
+    fun `text stays hidden after a launch until the site answers`() {
+        replay = make(null, true)
+        replay.configure("MS-APP00001", "com.acme.shop", "https://h", settings(100) to true)
+        run(11)
+        assertFalse(sent.single().body.toString().contains("label"))
+        replay.applySettings(on)
+        run(11)
+        assertTrue(sent.last().body.toString().contains("label"))
     }
 
     @Test

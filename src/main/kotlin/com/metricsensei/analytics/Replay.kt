@@ -85,13 +85,15 @@ internal data class ReplayNode(
 
 /**
  * What one capture saw: the nodes (back to front) and the screen's width and height in points (dp). [whole] is false
- * when a limit cut it short: a keypad or a private area may be missing, so no tap may be judged by it.
+ * when a limit cut it short: a keypad or a private area may be missing, so no tap may be judged by it. [unseen] is what
+ * takes touches without being seen (in a transparent view, or drawn in a way that can't be told): never sent.
  */
 internal class ReplaySnapshot(
     val nodes: List<ReplayNode>,
     val width: Double,
     val height: Double,
     val whole: Boolean = true,
+    val unseen: List<ReplayNode> = emptyList(),
 )
 
 /** Keeps the two small replay values on disk (the app's private preferences). Never used for recording data. */
@@ -264,7 +266,8 @@ internal class ReplayController(
         this.app = app
         endpoint = "$host/v1/app/replay"
         if (saved != null) {
-            settings = saved.first
+            // Text stays hidden until the site answers in this run: it may have been switched off since.
+            settings = saved.first?.copy(maskText = true)
             consent = saved.second
         }
     }
@@ -320,7 +323,7 @@ internal class ReplayController(
      */
     fun addTap(x: Double, y: Double, at: Long, screen: ReplaySnapshot) {
         val chunk = open ?: return
-        if (!screen.whole || !ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x, y)) return
+        if (!ReplayPrivacy.tapAllowed(screen, x, y)) return
         val px = round(x) ?: return
         val py = round(y) ?: return
         if (!recordingNow() || open !== chunk || chunk.taps.length() >= MAX_TAPS) return

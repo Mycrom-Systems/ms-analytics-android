@@ -16,7 +16,9 @@
 //     internals, and the accessibility tree is costly to build on the main thread; so the whole Compose area is one
 //     "grey" box. Views around it are drawn as usual; Views placed inside Compose (AndroidView) are under the box.
 //   - ImageView is an "image" box (never its pixels); a view with a background colour is a "box".
-//   - Hidden, fully transparent, zero-size and off-screen views (and their children) are skipped. The on-screen
+//   - Hidden, zero-size and off-screen views are skipped, and so are transparent ones, but those still take touches: what
+//     is in them, and any big view that draws itself in a way that can't be told, counts when a tap is judged.
+//   - A screen with too much on it is one grey box. The on-screen
 //     keyboard, when shown, is a grey box at the bottom.
 //   - At most 400 nodes, 200 characters of text, and the walk stops after looking at 5,000 views; the
 //     whole screen is then one "grey" box on top, because what wasn't looked at may be private.
@@ -25,6 +27,7 @@
 package com.metricsensei.analytics
 
 import android.app.Activity
+import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -63,6 +66,12 @@ internal object ReplayCapture {
     const val PRIVATE = "ms-private"
     /** The most views looked at per capture, so a huge tree can't hold the main thread. */
     const val MAX_VISITS = 5000
+    /** The most views looked at outside the window (a long list); after that no tap may be judged by the walk. */
+    private const val MAX_OUTSIDE = 3000
+    /** A view that draws itself and is bigger than this both ways, in points, could hold a keypad. */
+    private const val CANVAS = 100f
+    /** Packages whose views show everything they are through their type: never an unknown drawing. */
+    private val KNOWN_PACKAGES = listOf("android.", "androidx.", "com.google.android.material.", "com.facebook.react.")
 
     /**
      * Simple class names (of a view or any superclass) that are never readable: shown as grey boxes. Matched by
@@ -77,133 +86,187 @@ internal object ReplayCapture {
     /** Per view class: true when the class (or a superclass) is in [GREY_NAMES]. Touched on the main thread only. */
     private val greyCache = HashMap<Class<*>, Boolean>()
 
-    /** The state of one walk: the nodes so far, the views looked at, the density and the screen's size in px. */
-    private class Walk(val density: Float, val screenW: Int, val screenH: Int) {
+    /** The state of one walk of a window of [width] x [height] pixels: the nodes so far and the views looked at. */
+    private class Walk(val density: Float, val width: Int, val height: Int) {
         val nodes = ArrayList<ReplayNode>()
+        /** What isn't drawn but still takes touches; only used to judge taps. */
+        val unseen = ArrayList<ReplayNode>()
         var visits = 0
+        /** Views looked at outside the window. */
+        var outside = 0
+
+        /** True once a limit stopped the walk. */
+        val full: Boolean get() = nodes.size >= MAX_NODES || visits >= MAX_VISITS
+    }
+
+    /**
+     * Where a view puts its children, in the window's pixels: at an offset, or by a matrix once a view above is scaled,
+     * turned or moved by an animation.
+     */
+    private class Place(val x: Float, val y: Float, val matrix: Matrix?) {
+        /** The box of [view], a child of this place. */
+        fun boxOf(view: View): RectF {
+            val box = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
+            if (!view.matrix.isIdentity) view.matrix.mapRect(box)
+            box.offset(view.left.toFloat(), view.top.toFloat())
+            if (matrix != null) matrix.mapRect(box) else box.offset(x, y)
+            return box
+        }
+
+        /** Where [view], a child of this place, puts its own children. */
+        fun inside(view: View): Place {
+            if (matrix == null && view.matrix.isIdentity) {
+                return Place(x + view.left - view.scrollX, y + view.top - view.scrollY, null)
+            }
+            val m = if (matrix != null) Matrix(matrix) else Matrix().apply { setTranslate(x, y) }
+            m.preTranslate(view.left.toFloat(), view.top.toFloat())
+            m.preConcat(view.matrix)
+            m.preTranslate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+            return Place(0f, 0f, m)
+        }
     }
 
     /**
      * The wireframe of [activity]'s window, or null when the window has no focus (a dialog, a system sheet or
      * another app is in front: dialogs are separate windows and may hold anything, so nothing is captured).
+     * Everything is in the window's own coordinates, as touches are, so it also holds in split screen.
      * Must run on the main thread.
      */
     fun capture(activity: Activity): ReplaySnapshot? {
         val window = activity.window ?: return null
         val root = window.decorView
         if (!root.hasWindowFocus() || root.width == 0 || root.height == 0) return null
-        val metrics = activity.resources.displayMetrics
-        val density = if (metrics.density > 0f) metrics.density else 1f
-        val walk = Walk(density, metrics.widthPixels, metrics.heightPixels)
-        val loc = IntArray(2)
-        root.getLocationOnScreen(loc)
-        // The root's own left/top and translation are added back in visit(), so start from its parent's origin.
-        visit(walk, root, loc[0] - root.left - root.translationX, loc[1] - root.top - root.translationY, false)
-        if (walk.visits >= MAX_VISITS) {
-            // What wasn't looked at may be private.
-            if (walk.nodes.size >= MAX_NODES) walk.nodes.removeAt(walk.nodes.size - 1)
-            add(walk, "grey", 0f, 0f, walk.screenW.toFloat(), walk.screenH.toFloat())
+        val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val walk = Walk(density, root.width, root.height)
+        visit(walk, root, Place(-root.left.toFloat(), -root.top.toFloat(), null), false, false)
+        val whole = !walk.full && walk.outside < MAX_OUTSIDE
+        if (walk.full) {
+            // What wasn't looked at may be private, and half a keypad can't be recognised.
+            walk.nodes.clear()
+            add(walk, "grey", RectF(0f, 0f, walk.width.toFloat(), walk.height.toFloat()))
         }
         addKeyboard(walk, root)
-        val whole = walk.nodes.size < MAX_NODES && walk.visits < MAX_VISITS
         return ReplaySnapshot(
-            walk.nodes, (walk.screenW / density).toDouble(), (walk.screenH / density).toDouble(), whole,
+            walk.nodes, (walk.width / density).toDouble(), (walk.height / density).toDouble(), whole, walk.unseen,
         )
     }
 
-    /** Adds [view] (and, unless it is a leaf kind, its children) whose parent's content starts at ([ox], [oy]) px. */
-    private fun visit(walk: Walk, view: View, ox: Float, oy: Float, unmaskedAbove: Boolean) {
-        if (walk.nodes.size >= MAX_NODES || walk.visits >= MAX_VISITS) return
+    /**
+     * Adds [view] (and, unless it is a leaf kind, its children), a child of [at]. [hidden] is true inside a transparent
+     * view: nothing there is drawn, but it takes touches.
+     */
+    private fun visit(walk: Walk, view: View, at: Place, unmaskedAbove: Boolean, hidden: Boolean) {
+        if (walk.full || walk.outside >= MAX_OUTSIDE) return
         walk.visits += 1
         if (view.visibility != View.VISIBLE) return
         if (isPrivate(view)) {
             // Also when it is transparent or has no size of its own: it still takes touches, or its children show.
-            val area = areaCovered(walk, view, ox, oy)
-            if (area.right > 0 && area.bottom > 0 && area.left < walk.screenW && area.top < walk.screenH) {
-                add(walk, "grey", area.left, area.top, area.right, area.bottom)
+            val area = areaCovered(walk, view, at)
+            if (shows(walk, area)) add(walk, "grey", area)
+            return
+        }
+        val box = at.boxOf(view)
+        val unmasked = unmaskedAbove || hasUnmaskMarker(view)
+        val unseen = hidden || view.alpha <= 0f
+        if (view.width <= 0 || view.height <= 0 || !shows(walk, box)) {
+            // Its children may stick out of it, and into the window.
+            if (view is ViewGroup && !view.clipChildren && !isGrey(view)) {
+                walk.visits -= 1
+                walk.outside += 1
+                visitChildren(walk, view, at, unmasked, unseen)
             }
             return
         }
-        if (view.alpha <= 0f || view.width <= 0 || view.height <= 0) return
-        val left = ox + view.left + view.translationX
-        val top = oy + view.top + view.translationY
-        val right = left + view.width * view.scaleX
-        val bottom = top + view.height * view.scaleY
-        if (right <= 0 || bottom <= 0 || left >= walk.screenW || top >= walk.screenH) return
-        val unmasked = unmaskedAbove || hasUnmaskMarker(view)
         when {
             isGrey(view) -> {
-                add(walk, "grey", left, top, right, bottom)
+                add(walk, "grey", box, unseen = unseen)
                 return
             }
             view is EditText -> {
                 // Anything typed is never sent, whatever the marker says.
                 val kind = if (isPassword(view)) "secure" else "input"
-                add(walk, kind, left, top, right, bottom, bg = colourOf(view.background))
+                add(walk, kind, box, bg = colourOf(view.background), unseen = unseen)
                 return
             }
             view is TextView -> {
                 val text = if (unmasked) view.text?.toString()?.take(MAX_TEXT)?.takeIf { it.isNotBlank() } else null
                 add(
-                    walk, "text", left, top, right, bottom,
+                    walk, "text", box,
                     bg = colourOf(view.background),
                     fg = hex(view.currentTextColor),
                     fs = (view.textSize / walk.density).toDouble(),
                     tx = text,
+                    unseen = unseen,
                 )
                 return
             }
             view is ImageView -> {
-                add(walk, "image", left, top, right, bottom)
+                add(walk, "image", box, unseen = unseen)
                 return
             }
             else -> {
                 val bg = colourOf(view.background)
-                if (bg != null) add(walk, "box", left, top, right, bottom, bg = bg, r = radiusOf(view.background, walk.density))
+                if (bg != null) {
+                    add(walk, "box", box, bg = bg, r = radiusOf(view.background, walk.density), unseen = unseen)
+                }
+                if (drawsItself(view) && box.width() > CANVAS * walk.density && box.height() > CANVAS * walk.density) {
+                    add(walk, "grey", box, unseen = true)
+                }
             }
         }
-        if (view is ViewGroup) {
-            val cx = left - view.scrollX
-            val cy = top - view.scrollY
-            for (i in 0 until view.childCount) {
-                if (walk.nodes.size >= MAX_NODES || walk.visits >= MAX_VISITS) return
-                visit(walk, view.getChildAt(i), cx, cy, unmasked)
-            }
-        }
+        if (view is ViewGroup) visitChildren(walk, view, at, unmasked, unseen)
     }
+
+    /** Visits the children of [group], itself a child of [at]. */
+    private fun visitChildren(walk: Walk, group: ViewGroup, at: Place, unmasked: Boolean, hidden: Boolean) {
+        val inside = at.inside(group)
+        for (i in 0 until group.childCount) visit(walk, group.getChildAt(i), inside, unmasked, hidden)
+    }
+
+    /** True when some of [box] is in the window. */
+    private fun shows(walk: Walk, box: RectF): Boolean =
+        box.right > 0 && box.bottom > 0 && box.left < walk.width && box.top < walk.height
+
+    /**
+     * True for the app's own view that draws itself and has nothing in it: what it shows can't be told, and it could be a
+     * keypad. Also what a Compose area looks like when its class was renamed after all.
+     */
+    private fun drawsItself(view: View): Boolean =
+        !view.willNotDraw() && (view !is ViewGroup || view.childCount == 0) &&
+            KNOWN_PACKAGES.none { view.javaClass.name.startsWith(it) }
 
     /**
      * The screen area in pixels that [view] and everything visible in it covers. A child may stick out of its
      * parent, or the parent may have no size of its own, so the view's own box isn't enough to hide a private area.
      */
-    private fun areaCovered(walk: Walk, view: View, ox: Float, oy: Float): RectF {
-        val left = ox + view.left + view.translationX
-        val top = oy + view.top + view.translationY
-        val area = RectF(left, top, left + view.width * view.scaleX, top + view.height * view.scaleY)
+    private fun areaCovered(walk: Walk, view: View, at: Place): RectF {
+        val area = at.boxOf(view)
         // Children can't show outside a view that its parent, or its own scrolling, cuts to its box.
         val cut = (view.parent as? ViewGroup)?.clipChildren == true || view is ScrollView || view is HorizontalScrollView
         if (view !is ViewGroup || cut) return area
+        val inside = at.inside(view)
         for (i in 0 until view.childCount) {
             val child = view.getChildAt(i)
             if (child.visibility != View.VISIBLE) continue
-            if (walk.visits >= MAX_VISITS) return RectF(0f, 0f, walk.screenW.toFloat(), walk.screenH.toFloat())
+            if (walk.visits >= MAX_VISITS) return RectF(0f, 0f, walk.width.toFloat(), walk.height.toFloat())
             walk.visits += 1
-            area.union(areaCovered(walk, child, left - view.scrollX, top - view.scrollY))
+            area.union(areaCovered(walk, child, inside))
         }
         return area
     }
 
     /** Appends one node, turning pixels into points (dp). The controller rounds the numbers. */
     private fun add(
-        walk: Walk, kind: String, left: Float, top: Float, right: Float, bottom: Float,
-        bg: String? = null, fg: String? = null, r: Double? = null, fs: Double? = null, tx: String? = null,
+        walk: Walk, kind: String, box: RectF, bg: String? = null, fg: String? = null, r: Double? = null,
+        fs: Double? = null, tx: String? = null, unseen: Boolean = false,
     ) {
-        if (walk.nodes.size >= MAX_NODES) return
+        val list = if (unseen) walk.unseen else walk.nodes
+        if (list.size >= MAX_NODES) return
         val d = walk.density
-        walk.nodes.add(
+        list.add(
             ReplayNode(
-                kind, (left / d).toDouble(), (top / d).toDouble(), ((right - left) / d).toDouble(),
-                ((bottom - top) / d).toDouble(), bg, fg, r, fs, tx,
+                kind, (box.left / d).toDouble(), (box.top / d).toDouble(), (box.width() / d).toDouble(),
+                (box.height() / d).toDouble(), bg, fg, r, fs, tx,
             ),
         )
     }
@@ -290,16 +353,16 @@ internal object ReplayCapture {
         } else {
             @Suppress("DEPRECATION")
             val bottom = insets.systemWindowInsetBottom - insets.stableInsetBottom
-            if (bottom < walk.screenH * 0.15f) return
+            if (bottom < walk.height * 0.15f) return
             bottom
         }
         if (height <= 0) return
         val h = height.toFloat()
-        val w = walk.screenW.toFloat()
-        val top = walk.screenH - h
+        val w = walk.width.toFloat()
+        val top = walk.height - h
         // The keyboard always shows, even on a full frame: it replaces the last node.
         if (walk.nodes.size >= MAX_NODES) walk.nodes.removeAt(walk.nodes.size - 1)
-        add(walk, "grey", 0f, top, w, top + h)
+        add(walk, "grey", RectF(0f, top, w, top + h))
     }
 }
 
@@ -314,12 +377,12 @@ internal class ReplayTapObserver(
     private val density: Float,
     private val onTap: (x: Double, y: Double) -> Unit,
 ) : Window.Callback by original {
-    /** Notes where a finger went down (screen position, in points), then lets the app handle the touch as usual. */
+    /** Notes where a finger went down (its place in the window, in points), then lets the app handle the touch as usual. */
     override fun dispatchTouchEvent(event: MotionEvent?): Boolean {
         if (event != null && event.actionMasked == MotionEvent.ACTION_DOWN) {
             try {
                 val d = if (density > 0f) density else 1f
-                onTap((event.rawX / d).toDouble(), (event.rawY / d).toDouble())
+                onTap((event.x / d).toDouble(), (event.y / d).toDouble())
             } catch (_: Throwable) {
                 // Analytics never breaks the app's touch handling.
             }
