@@ -87,6 +87,11 @@ internal data class ReplayNode(
     val r: Double? = null,
     val fs: Double? = null,
     val tx: String? = null,
+    /**
+     * Left, top, width and height of the whole box, when only a part of it shows; never sent. A key that is partly
+     * scrolled away has the size of the others here.
+     */
+    val uncut: List<Double>? = null,
 )
 
 /**
@@ -186,6 +191,7 @@ internal class ReplayController(
                         r = n.r?.let(::round)?.takeIf { it > 0 },
                         fs = n.fs?.let(::round)?.takeIf { it > 0 },
                         tx = if (n.k == "text" && !maskText) n.tx?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT) else null,
+                        uncut = n.uncut,
                     ),
                 )
             }

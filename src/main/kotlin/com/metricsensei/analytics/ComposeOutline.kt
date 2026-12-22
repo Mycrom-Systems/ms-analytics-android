@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.semantics
+import kotlin.math.abs
 import kotlin.math.ceil
 
 /** The semantics key of [msPrivate]. */
@@ -98,10 +99,18 @@ internal object ComposeOutline {
             if (!shows) return
             if (walk.nodes.size >= walk.room) throw TooMuch()
             val d = walk.density
+            // All of it, also what is scrolled out of view: a keypad is told by keys of one size.
+            val at = node.positionInWindow
+            val size = node.size
+            val cut = abs(size.width - box.width) > 1 || abs(size.height - box.height) > 1
             walk.nodes.add(
                 ReplayNode(
                     kind, ((box.left + dx) / d).toDouble(), ((box.top + dy) / d).toDouble(),
                     width ?: (box.width / d).toDouble(), (box.height / d).toDouble(), bg = bg, r = r, tx = tx,
+                    uncut = if (!cut) null else listOf(
+                        ((at.x + dx) / d).toDouble(), ((at.y + dy) / d).toDouble(),
+                        (size.width / d).toDouble(), (size.height / d).toDouble(),
+                    ),
                 ),
             )
         }

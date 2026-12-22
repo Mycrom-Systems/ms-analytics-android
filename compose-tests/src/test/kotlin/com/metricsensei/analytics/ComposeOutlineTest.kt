@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -164,6 +166,24 @@ class ComposeOutlineTest {
         }.inside
         assertEquals(listOf("grey", "image", "box"), nodes.map { it.k })
         assertTrue(nodes.all { it.tx == null })
+    }
+
+    @Test
+    fun `a PIN pad scrolled partly out of view keeps no tap`() {
+        val pad = read {
+            Column {
+                Text("Enter your PIN", Modifier.height(200.dp))
+                Column(Modifier.height(250.dp).verticalScroll(ScrollState(25))) {
+                    for (row in listOf("123", "456", "789")) {
+                        Row { for (key in row) Button({}, Modifier.size(90.dp, 80.dp)) { Text("$key") } }
+                    }
+                    Row { Button({}, Modifier.offset(90.dp).size(90.dp, 80.dp)) { Text("0") } }
+                }
+            }
+        }
+        val keys = pad.inside.filter { it.k == "box" }
+        assertEquals(55.0, keys.first().h, 1.0) // 25 of the first row's 80 are out of view
+        assertTrue(keys.none { pad.keepsTapOn(it) })
     }
 
     @Test

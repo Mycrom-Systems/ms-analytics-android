@@ -127,8 +127,12 @@ internal object ReplayPrivacy {
         val height = nodes.maxOfOrNull { it.y + it.h } ?: 0.0
         val widths = MIN_W..max(MAX_W, MAX_W_SHARE * width)
         val heights = MIN_H..max(MAX_H, MAX_H_SHARE * height)
-        val cells = nodes.filter { (it.k == "box" || it.k == "text") && it.w in widths && it.h in heights }
-            .map { Cell(it.x + it.w / 2, it.y + it.h / 2, it.w, it.h) }
+        val cells = nodes.filter { it.k == "box" || it.k == "text" }
+            .map { n ->
+                val (x, y, w, h) = n.uncut ?: listOf(n.x, n.y, n.w, n.h)
+                Cell(x + w / 2, y + h / 2, w, h)
+            }
+            .filter { it.w in widths && it.h in heights }
         val found = ArrayList<Area>()
         if (cells.size < MIN_KEYS) return found
         val search = Search(MAX_WORK, max(MAX_PITCH, MAX_PITCH_SHARE * height))
