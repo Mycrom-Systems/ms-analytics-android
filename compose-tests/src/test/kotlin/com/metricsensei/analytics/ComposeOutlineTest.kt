@@ -5,9 +5,13 @@ package com.metricsensei.analytics
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,6 +20,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +35,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -112,7 +120,7 @@ class ComposeOutlineTest {
         }
         val texts = read(content = content).inside.filter { it.k == "text" }
         assertEquals(listOf("Your basket", null, null), texts.map { it.tx })
-        assertTrue(texts.drop(1).all { it.w % 16 == 0.0 })
+        assertTrue(texts.drop(1).all { it.x % 16 == 0.0 && it.w % 16 == 0.0 })
         assertTrue(again(maskText = true).nodes.all { it.tx == null })
     }
 
@@ -190,7 +198,7 @@ class ComposeOutlineTest {
     fun `a PIN pad of buttons keeps no tap, and neither does one drawn on a canvas`() {
         val pad = read {
             Column {
-                Text("Enter your PIN", Modifier.height(200.dp))
+                Text("Enter your PIN", Modifier.padding(bottom = 160.dp))
                 for (row in listOf("123", "456", "789")) {
                     Row { for (key in row) Button({}, Modifier.size(90.dp, 70.dp)) { Text("$key") } }
                 }
@@ -199,11 +207,92 @@ class ComposeOutlineTest {
         }
         val keys = pad.inside.filter { it.k == "box" }
         assertEquals(10, keys.size)
+        assertTrue(ReplayPrivacy.tapAllowed(pad, 5.0, 5.0)) // on the words above it
         assertTrue(keys.none { pad.keepsTapOn(it) })
-        assertTrue(pad.keepsTapOn(pad.inside.first { it.k == "text" }))
         assertEquals(1, ReplayPrivacy.hideKeypads(pad.nodes)!!.count { it.k == "grey" })
         val drawn = read { Canvas(Modifier.size(300.dp)) { drawRect(Color.Gray) } }
         assertFalse(ReplayPrivacy.tapAllowed(drawn, 150.0, 150.0))
+    }
+
+    @Test
+    fun `a pad drawn in something bigger that can be tapped keeps no tap, and neither does a picture of one`() {
+        val pad = @Composable { Canvas(Modifier.size(240.dp, 320.dp)) { drawRect(Color.Gray) } }
+        val screens = listOf<@Composable () -> Unit>(
+            { Box(Modifier.fillMaxSize().clickable {}) { pad() } },
+            { Box(Modifier.size(240.dp, 320.dp).clickable {}) { pad() } },
+            { Image(ColorPainter(Color.Red), "Keypad", Modifier.size(240.dp, 320.dp)) },
+            // On top of words that show.
+            {
+                Box {
+                    Column { repeat(20) { Text("Some words that show") } }
+                    Box(Modifier.size(240.dp, 320.dp).clickable {}) { pad() }
+                }
+            },
+            // Scrolled away but for its last row.
+            {
+                Column(Modifier.height(60.dp).verticalScroll(ScrollState(260))) {
+                    Box(Modifier.size(240.dp, 320.dp).clickable {}) { pad() }
+                }
+            },
+        )
+        for ((i, content) in screens.withIndex()) {
+            val screen = read(content = content)
+            for (x in listOf(20.0, 60.0, 120.0)) {
+                for (y in listOf(8.0, 30.0, 55.0)) assertFalse("$i $x $y", ReplayPrivacy.tapAllowed(screen, x, y))
+            }
+        }
+    }
+
+    @Test
+    fun `keys that are pictures keep no tap`() {
+        val screen = read {
+            Column { repeat(3) { Row { repeat(3) { Image(ColorPainter(Color.Red), "key", Modifier.padding(8.dp).size(64.dp)) } } } }
+        }
+        val keys = screen.inside.filter { it.k == "image" }
+        assertEquals(9, keys.size)
+        assertTrue(keys.none { screen.keepsTapOn(it) })
+        assertTrue(screen.nodes.none { it.k == "box" && it.w == 64.0 }) // the boxes that stand for them aren't sent
+    }
+
+    @Test
+    fun `a View placed in a private area is hidden with it`() {
+        /** A card form written with Android Views. */
+        val form = @Composable {
+            AndroidView({ context ->
+                LinearLayout(context).apply {
+                    setBackgroundColor(android.graphics.Color.GREEN)
+                    addView(TextView(context).apply { text = "Jane Doe"; Analytics.unmask(this) })
+                    addView(EditText(context).apply { setText("4111 1111") })
+                }
+            }, Modifier.size(300.dp, 100.dp))
+        }
+        val open = read { Column { form(); Text("Next") } }
+        assertTrue(open.nodes.any { it.tx == "Jane Doe" } && open.nodes.any { it.k == "input" })
+        for (hidden in listOf(Modifier.msPrivate(), Modifier.clearAndSetSemantics {})) {
+            val screen = read { Column { Column(hidden) { form() }; Text("Next") } }
+            assertEquals(1, screen.nodes.count { it.k == "grey" })
+            assertTrue("${screen.nodes}", screen.nodes.none { it.k == "input" || it.tx != null || it.bg == "#00ff00" })
+            assertFalse(ReplayPrivacy.tapAllowed(screen, 50.0, 50.0))
+        }
+    }
+
+    @Test
+    fun `a field that grows with what is typed, or has the focus, looks the same`() {
+        /** The outline of a field as wide as [value], which may have the focus. */
+        fun field(value: String, width: Int, focused: Boolean): List<ReplayNode> {
+            val focus = FocusRequester()
+            read {
+                Column(Modifier.fillMaxSize()) {
+                    BasicTextField(value, {}, Modifier.width(width.dp).focusRequester(focus))
+                }
+            }
+            if (focused) focus.requestFocus()
+            return again().inside
+        }
+        val empty = field("", 8, false)
+        assertEquals(listOf("input"), empty.map { it.k })
+        assertEquals(empty, field("1234567", 90, false))
+        assertEquals(empty, field("1234567", 90, true))
     }
 
     @Test
@@ -240,6 +329,7 @@ class ComposeOutlineTest {
         assertEquals("grey", screen.nodes.last().k)
         val view = composeView()!!
         assertNotNull(ComposeOutline.read(view, 0f, 0f, 1f, true, room = 1))
+        assertNull(ComposeOutline.read(view, 0f, 0f, 1f, true, room = 400, nanos = -1)) // the capture's time was used up
         assertNull(ComposeOutline.read(view, 0f, 0f, 1f, true, room = 0))
         var now = 0L
         assertNull(ComposeOutline.read(View(activity), 0f, 0f, 1f, true, room = 400))

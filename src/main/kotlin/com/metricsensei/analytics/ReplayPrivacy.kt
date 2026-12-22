@@ -41,6 +41,11 @@ internal object ReplayPrivacy {
     private const val LONER = 2.5
     /** The most comparisons for one screen: the search runs on the thread the app draws on. */
     private const val MAX_WORK = 60_000
+    /**
+     * The highest thing in an outline a tap is kept on, in points: a key, a button or a row of a list. Anything higher
+     * could be a keypad drawn as one thing.
+     */
+    private const val ROW_HEIGHT = 72.0
 
     /** A rectangle in screen points: left, top, right and bottom. */
     private class Area(val l: Double, val t: Double, val r: Double, val b: Double) {
@@ -89,12 +94,15 @@ internal object ReplayPrivacy {
 
     /**
      * True when a tap at ([x], [y]) may be kept, given [screen] as it was when the finger went down. False when it was
-     * cut short, on anything grey, and in an outlined area where the tap meets nothing the outline shows: what is
-     * drawn there without saying so could be a keypad.
+     * cut short, on anything grey, and in an outlined area where the front thing under the finger isn't known or is
+     * higher than a key or a row: what is drawn there could be a keypad.
      */
     fun tapAllowed(screen: ReplaySnapshot, x: Double, y: Double): Boolean =
         screen.whole && hideKeypads(screen.nodes + screen.unseen)?.let { tapAllowed(it, x, y) } == true &&
-            screen.outlines.all { o -> !covers(o.area, x, y) || o.nodes.any { covers(it, x, y) } }
+            screen.outlines.all { o ->
+                val front = o.judged.lastOrNull { covers(it, x, y) }
+                !covers(o.area, x, y) || (front != null && maxOf(front.h, front.uncut?.get(3) ?: 0.0) <= ROW_HEIGHT)
+            }
 
     /** True when ([x], [y]) is on [n]. */
     private fun covers(n: ReplayNode, x: Double, y: Double) = x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h

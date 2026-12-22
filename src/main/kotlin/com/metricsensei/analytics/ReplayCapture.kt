@@ -94,6 +94,8 @@ internal object ReplayCapture {
         val areas = ArrayList<ReplayOutline>()
         /** What isn't drawn but still takes touches; only used to judge taps. */
         val unseen = ArrayList<ReplayNode>()
+        /** The nanoseconds this capture's outlines may still take. */
+        var outlineLeft = ComposeOutline.MAX_NANOS
         var visits = 0
         /** Views looked at outside the window. */
         var outside = 0
@@ -186,6 +188,11 @@ internal object ReplayCapture {
         when {
             walk.outlines && !unseen && isCompose(view) && outline(walk, view, box) -> {
                 // Views placed inside Compose (AndroidView) are drawn on top, as anywhere else.
+                val hidden = walk.areas.last().nodes.filter { it.k == "grey" }
+                val start = walk.nodes.size
+                if (view is ViewGroup) visitChildren(walk, view, at, unmasked, false)
+                if (walk.nodes.size > start) hide(walk, hidden, start)
+                return
             }
             isGrey(view) -> {
                 add(walk, "grey", box, unseen = unseen)
@@ -255,11 +262,33 @@ internal object ReplayCapture {
      */
     private fun outline(walk: Walk, view: View, box: RectF): Boolean {
         val room = MAX_NODES - walk.nodes.size - 1
-        val inside = ComposeOutline.read(view, box.left, box.top, walk.density, !walk.maskText, room) ?: return false
+        val began = ComposeOutline.clock()
+        val read = ComposeOutline.read(
+            view, box.left, box.top, walk.density, !walk.maskText, room, walk.outlineLeft,
+        )
+        walk.outlineLeft -= ComposeOutline.clock() - began
+        if (read == null) return false
         add(walk, "box", box, bg = "#ffffff")
-        walk.areas.add(ReplayOutline(walk.nodes.last(), inside))
-        walk.nodes.addAll(inside)
+        walk.areas.add(ReplayOutline(walk.nodes.last(), read.nodes, read.judged))
+        walk.nodes.addAll(read.nodes)
+        walk.unseen.addAll(read.keys)
         return true
+    }
+
+    /**
+     * Takes away the Views from node [start] on that reach into one of the [places] Compose hides (`msPrivate()`), and
+     * puts those places on top. A View's own box around the whole of it goes too: its colour may tell what was chosen.
+     */
+    private fun hide(walk: Walk, places: List<ReplayNode>, start: Int) {
+        if (places.isEmpty()) return
+        val views = walk.nodes.subList(start, walk.nodes.size)
+        val kept = views.filter { v ->
+            v.k == "grey" || places.none { v.x < it.x + it.w && it.x < v.x + v.w && v.y < it.y + it.h && it.y < v.y + v.h }
+        }
+        views.clear()
+        walk.nodes.removeAll(places.toSet())
+        walk.nodes.addAll(kept)
+        walk.nodes.addAll(places)
     }
 
     /** True for the view Jetpack Compose draws a screen in (or a part of one). */

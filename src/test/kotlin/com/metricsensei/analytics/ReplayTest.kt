@@ -452,6 +452,43 @@ class ReplayTest {
         assertEquals(listOf(200.0), sentTaps())
     }
 
+    @Test
+    fun `an outline and its taps are marked, and stop with the setting and the site`() {
+        /** A screen that is one outline of a button. */
+        fun outlined(): ReplaySnapshot {
+            val area = ReplayNode("box", 0.0, 0.0, 390.0, 844.0)
+            val key = ReplayNode("text", 80.0, 80.0, 64.0, 40.0, uncut = listOf(81.0, 80.0, 50.0 + captures, 40.0))
+            return ReplaySnapshot(listOf(area, key), 390.0, 844.0, outlines = listOf(ReplayOutline(area, listOf(key))))
+        }
+        val answer = { outlines: Boolean ->
+            JSONObject().put("on", true).put("sample", 100).put("maskText", false).put("outlines", outlines)
+        }
+        replay = make(settings(100), true)
+        frame = { outlined() }
+        run(1) // the setting is off: such a frame isn't kept
+        replay.applySettings(answer(true))
+        run(3)
+        replay.addTap(100.0, 100.0, now, outlined())
+        replay.addTap(200.0, 400.0, now, outlined()) // on nothing the outline shows
+        replay.applySettings(answer(false))
+        replay.addTap(101.0, 100.0, now, outlined())
+        replay.flush()
+        val body = sent.single().body
+        val frames = body.getJSONArray("frames")
+        assertEquals(1, frames.length()) // where a hidden text really ends changed each time, and made no new frame
+        assertEquals(1, frames.getJSONObject(0).getInt("ol"))
+        val taps = body.getJSONArray("taps")
+        assertEquals(1, taps.length())
+        assertEquals(100.0, taps.getJSONObject(0).getDouble("x"), 0.0)
+        assertEquals(1, taps.getJSONObject(0).getInt("ol"))
+        // Another site: outlines and text wait for its own answer.
+        replay.applySettings(answer(true))
+        replay.configure("MS-APP00002", "com.acme.shop", "https://h")
+        run(2)
+        replay.flush()
+        assertEquals(1, sent.size)
+    }
+
     /** [n] labels in no order at all: every row asks for another grid, the most work there is. */
     private fun jumble(n: Int): List<ReplayNode> {
         val random = java.util.Random(7)

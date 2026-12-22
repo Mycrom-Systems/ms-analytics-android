@@ -104,17 +104,22 @@ Masking (all on the device, before anything leaves the screen walk):
 ### Outlines of Compose screens
 With "Show SwiftUI and Compose screens" on (off by default), a Compose area is recorded as bars where its texts are, and
 boxes for its buttons, pictures and fields. What leaves the phone:
-- A text is a bar with its width rounded up, never its characters. `Modifier.msUnmask()` on a `Text` shows the words of
-  that one text. Use it only for fixed words such as a heading, never for a name, a message or account details. The
+- A text is a bar whose two ends are rounded outwards, never its characters. `Modifier.msUnmask()` on a `Text` shows the
+  words of that one text. Use it only for fixed words such as a heading, never for a name, a message or account details. The
   site's "hide all text" setting overrides it.
-- A field someone types in is one empty box, the same empty or full. Nothing in it is looked at.
-- `Modifier.msPrivate()` hides a composable and everything in it: one grey box, no tap recorded.
+- A field someone types in is one empty box as wide as the Compose area, the same empty or full. Nothing in it is looked
+  at. What stands beside or under a field that grows still moves with it: mark such a field and what is around it private.
+- `Modifier.msPrivate()` hides a composable and everything in it, Android Views (`AndroidView`) included: one grey box,
+  no tap recorded.
 - Content descriptions, states (checked, selected, progress) and test tags are never read. A composable that clears its
-  semantics is a grey box.
+  semantics is a grey box. Compose doesn't tell its colours, but Android Views in it show their background colour.
+- A tap is kept only on a text, button, row or picture up to 72 points high. Anything higher could be a drawn keypad.
 
 An outline still shows how a screen is laid out, how many rows a list has and where someone tapped. So mark these
-private: PIN pads and code entry (always, above all one drawn on a `Canvas`), card and health details, and screens where
-the choice itself is personal. Name screens yourself with fixed words: never put a name, message or account detail in a
+private: PIN pads and code entry, always, card and health details, and screens where the choice itself is personal. The
+PIN pads listed above as not found (keys in a ring, shifted rows, fewer than seven keys on screen) were safe while
+Compose was one grey box; in an outline taps on their keys are recorded unless you mark them. So are taps on a pad drawn
+on a `Canvas` over words or buttons, when Compose has nothing to tell about it. Name screens yourself with fixed words: never put a name, message or account detail in a
 screen name.
 
 ```kotlin
@@ -122,7 +127,7 @@ Text("Your basket", Modifier.msUnmask())
 PinPad(Modifier.msPrivate())
 ```
 
-A tap in an outlined area that meets nothing the outline shows is dropped. An area that takes too long to read (8 ms),
+A tap in an outlined area that meets nothing the outline shows is dropped. An area that takes too long to read (8 ms for all of a screen),
 has too much in it, or uses a Compose version the SDK can't read stays one grey box. Tested with Compose 1.5.4, 1.7.6
 and 1.13.1. The SDK doesn't bring Compose into your app.
 

@@ -109,8 +109,11 @@ internal class ReplaySnapshot(
     val unseen: List<ReplayNode> = emptyList(),
 )
 
-/** One area shown as an outline: the [area] itself (its background) and the nodes found in it. */
-internal class ReplayOutline(val area: ReplayNode, val nodes: List<ReplayNode>)
+/**
+ * One area shown as an outline: the [area] itself (its background), the nodes found in it, and what a tap there is judged
+ * by, back to front ([judged]: also what is there without the outline knowing what it is).
+ */
+internal class ReplayOutline(val area: ReplayNode, val nodes: List<ReplayNode>, val judged: List<ReplayNode> = nodes)
 
 /** Keeps the two small replay values on disk (the app's private preferences). Never used for recording data. */
 internal interface ReplayPrefs {
@@ -284,7 +287,11 @@ internal class ReplayController(
      */
     fun configure(site: String, app: String, host: String, saved: Pair<ReplaySettings?, Boolean>? = null) {
         if (this.site.isNotEmpty() && (site != this.site || app != this.app)) drop()
-        if (site != this.site) answered = false
+        if (site != this.site) {
+            // The old site's settings don't say what this one shows.
+            answered = false
+            settings = settings?.copy(maskText = true, outlines = false)
+        }
         this.site = site
         this.app = app
         endpoint = "$host/v1/app/replay"
@@ -347,12 +354,16 @@ internal class ReplayController(
      */
     fun addTap(x: Double, y: Double, at: Long, screen: ReplaySnapshot) {
         val chunk = open ?: return
-        if (!answered || !ReplayPrivacy.tapAllowed(screen, x, y)) return
+        val outlined = screen.outlines.isNotEmpty()
+        if (!answered || (outlined && settings?.outlines != true) || !ReplayPrivacy.tapAllowed(screen, x, y)) return
         val px = round(x) ?: return
         val py = round(y) ?: return
         if (!recordingNow() || open !== chunk || chunk.taps.length() >= MAX_TAPS) return
         if (at < (recording?.st ?: return)) return // from before this recording began
-        chunk.taps.put(JSONObject().put("at", at).put("x", px).put("y", py))
+        val tap = JSONObject().put("at", at).put("x", px).put("y", py)
+        // Marks a tap judged by an outline: its frame may be in an earlier chunk.
+        if (outlined) tap.put("ol", 1)
+        chunk.taps.put(tap)
     }
 
     /**
