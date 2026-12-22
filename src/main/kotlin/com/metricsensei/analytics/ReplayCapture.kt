@@ -66,9 +66,10 @@ internal object ReplayCapture {
 
     /**
      * Simple class names (of a view or any superclass) that are never readable: shown as grey boxes. Matched by
-     * name so the SDK needs none of these libraries (maps, players, CameraX, ads, Jetpack Compose).
+     * name so the SDK needs none of these libraries (maps, players, CameraX, ads, Jetpack Compose). Each name is also in
+     * consumer-rules.pro, or an app that shrinks its code would rename the class and this list would miss it.
      */
-    private val GREY_NAMES = setOf(
+    val GREY_NAMES = setOf(
         "MapView", "GoogleMap", "PlayerView", "StyledPlayerView", "VideoView", "CameraView", "PreviewView",
         "GLSurfaceView", "AdView", "NativeAdView", "AndroidComposeView",
     )

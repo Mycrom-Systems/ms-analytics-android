@@ -35,6 +35,8 @@ and session replay wireframes to `/v1/app/replay`.
 - Taps (since 1.5.0) are judged against the screen read at the touch, before the app reacts; anything grey or unread
   drops the tap. `ReplayPrivacy.kt` must stay the same as the other three SDKs' copies (`tap_vectors.json`). The server
   drops all taps sent by versions before this.
+- Views that must stay grey are known by class name; `consumer-rules.pro` keeps those names in apps that shrink their
+  code (without it Compose's view is renamed and passes for an ordinary one). A name added to `GREY_NAMES` goes there too.
 - Compose screens are one grey box (no Compose dependency); see the comment at the top of `ReplayCapture.kt`.
 
 ## Read next

@@ -112,6 +112,15 @@ class ReplayCaptureTest {
     }
 
     @Test
+    fun `every view known by its class name keeps that name in apps that shrink their code`() {
+        val rules = java.io.File("consumer-rules.pro").readText()
+        // VideoView and GLSurfaceView are Android's own classes, which are never renamed.
+        for (name in ReplayCapture.GREY_NAMES - setOf("VideoView", "GLSurfaceView")) {
+            assertTrue(name, Regex("-keepnames class \\S*\\.$name\\s").containsMatchIn(rules))
+        }
+    }
+
+    @Test
     fun `a screen with too many views is grey and keeps no tap`() {
         repeat(ReplayCapture.MAX_VISITS) { place(View(activity), 0, 0, 1, 1) }
         val screen = read()
