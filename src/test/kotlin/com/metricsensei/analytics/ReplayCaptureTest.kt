@@ -1,0 +1,121 @@
+// Tests for the screen walk (ReplayCapture.kt) on real Android Views, run on the JVM with Robolectric: what a private
+// area, a PIN pad and typed text become, and which taps on them would be recorded.
+package com.metricsensei.analytics
+
+import android.app.Activity
+import android.graphics.Color
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
+class ReplayCaptureTest {
+    private lateinit var activity: Activity
+    /** The view everything is added to; it lets children stick out of their parents. */
+    private lateinit var root: FrameLayout
+
+    @Before
+    fun setUp() {
+        activity = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(true).get()
+        root = FrameLayout(activity).apply { clipChildren = false }
+        activity.setContentView(root)
+    }
+
+    /** Puts [view] at ([x], [y]) with size [w] x [h] in [parent]. */
+    private fun <V : View> place(view: V, x: Int, y: Int, w: Int, h: Int, parent: ViewGroup = root): V {
+        parent.addView(view, FrameLayout.LayoutParams(w, h).apply { leftMargin = x; topMargin = y })
+        return view
+    }
+
+    /** What the screen shows, laid out first. */
+    private fun read(): ReplaySnapshot {
+        ShadowLooper.idleMainLooper()
+        return ReplayCapture.capture(activity)!!
+    }
+
+    /** The top of [root] on the screen (below the title bar), in points. */
+    private val top: Double get() = IntArray(2).also(root::getLocationOnScreen)[1].toDouble()
+
+    /** True when a tap at ([x], [y]) inside [root] would be recorded. */
+    private fun tapKept(x: Double, y: Double): Boolean {
+        val screen = read()
+        return screen.whole && ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x, top + y)
+    }
+
+    @Test
+    fun `a private view is one grey box covering what sticks out of it, even when unmasked`() {
+        val area = place(FrameLayout(activity), 20, 100, 100, 50)
+        place(TextView(activity).apply { text = "Diagnosis" }, 0, 0, 100, 20, area)
+        val out = place(View(activity).apply { setBackgroundColor(Color.BLUE) }, 0, 0, 80, 40, area)
+        out.translationX = 70f
+        out.translationY = 40f
+        Analytics.unmask(area)
+        assertTrue(read().nodes.any { it.tx == "Diagnosis" })
+        Analytics.markPrivate(area)
+        val nodes = read().nodes
+        assertTrue(nodes.none { it.y >= top && (it.k == "text" || it.bg == "#0000ff") }) // above it is the title bar
+        val grey = nodes.single { it.k == "grey" }
+        assertEquals(listOf(20.0, top + 100, 150.0, 80.0), listOf(grey.x, grey.y, grey.w, grey.h))
+        assertFalse(tapKept(160.0, 170.0))
+        assertTrue(tapKept(300.0, 170.0))
+    }
+
+    @Test
+    fun `a private area that scrolls covers only what shows`() {
+        val scroll = place(ScrollView(activity).apply { tag = "ms-private" }, 0, 0, 390, 200)
+        scroll.addView(TextView(activity).apply { height = 3000 })
+        assertEquals(200.0, read().nodes.single { it.k == "grey" }.h, 0.0)
+        assertTrue(tapKept(100.0, 300.0))
+    }
+
+    @Test
+    fun `a transparent private view still keeps its taps out`() {
+        Analytics.markPrivate(place(Button(activity).apply { alpha = 0f }, 0, 0, 100, 100))
+        assertFalse(tapKept(50.0, 50.0))
+    }
+
+    @Test
+    fun `a PIN pad of buttons is hidden with its zero, and the rest of the screen stays`() {
+        for (i in 0 until 10) {
+            val column = if (i == 9) 1 else i % 3
+            place(Button(activity).apply { text = "${(i + 1) % 10}" }, 45 + column * 110, 300 + i / 3 * 90, 80, 80)
+        }
+        place(TextView(activity).apply { text = "Enter your PIN" }, 100, 100, 200, 30)
+        assertFalse(tapKept(85.0, 340.0))
+        assertFalse(tapKept(195.0, 610.0))
+        assertTrue(tapKept(200.0, 110.0))
+    }
+
+    @Test
+    fun `typed text is never read, whatever the marker`() {
+        val field = place(EditText(activity).apply { setText("4111 1111"); hint = "Card number" }, 20, 100, 300, 40)
+        Analytics.unmask(field)
+        val node = read().nodes.single { it.k == "input" }
+        assertNull(node.tx)
+        assertTrue(read().nodes.all { it.tx == null })
+    }
+
+    @Test
+    fun `a screen with too many views is grey and keeps no tap`() {
+        repeat(ReplayCapture.MAX_VISITS) { place(View(activity), 0, 0, 1, 1) }
+        val screen = read()
+        assertFalse(screen.whole)
+        assertEquals("grey", screen.nodes.last().k)
+    }
+}

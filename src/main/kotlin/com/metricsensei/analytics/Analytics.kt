@@ -10,7 +10,7 @@
 // preferences; call reset() when someone signs out if their next session shouldn't join the last. optOut() stops
 // everything (kept between runs) until optIn(); visitorId() gives the ID a privacy request can name.
 //
-// Session replay (1.4.0) records a wireframe of the screen (boxes, never pixels; all text masked unless the app
+// Session replay records a wireframe of the screen (boxes, never pixels; all text masked unless the app
 // unmasks a view with unmask(view); typed text never) only when all of these hold: the app called
 // setReplayConsent(true) in this run or an earlier one, the site's settings (sent back in each /v1/app answer) say
 // on, and this session is in the site's sample. Recording data stays in memory and is never written to disk.
@@ -250,6 +250,18 @@ object Analytics {
         }
     }
 
+    /**
+     * Hides [view] and everything in it in session replay: one grey box, nothing in it is read and no tap on it is
+     * recorded. For PIN pads, card and health details, and screens where a choice itself is personal. It wins over
+     * [unmask]. A view tag string "ms-private" does the same. Call it before the view is shown.
+     */
+    fun markPrivate(view: View) {
+        try {
+            view.setTag(R.id.ms_private, true)
+        } catch (_: Throwable) {
+        }
+    }
+
     /** Applies the opt-out to events and replay and keeps it (before configure(), once configure() runs). */
     private fun setOptedOut(out: Boolean) {
         val p = prefs
@@ -309,7 +321,12 @@ object Analytics {
         if (cb is ReplayTapObserver) return
         val density = activity.resources.displayMetrics.density
         window.callback = ReplayTapObserver(cb, density) { x, y ->
-            if (replayOn) run { replay.addTap(x, y) }
+            if (replayOn && replay.wantsTaps) {
+                // Read now, before the app reacts to the finger: the last frame may be from before a PIN pad opened.
+                val at = System.currentTimeMillis()
+                val screen = ReplayCapture.capture(activity)
+                if (screen != null) run { replay.addTap(x, y, at, screen) }
+            }
         }
     }
 

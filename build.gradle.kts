@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.metricsensei"
-version = "1.4.0"
+version = "1.5.0"
 
 android {
     namespace = "com.metricsensei.analytics"
@@ -17,6 +17,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     publishing { singleVariant("release") { withSourcesJar() } }
 }
 
@@ -25,6 +26,8 @@ android {
 dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    // Real Android Views on the JVM, for the screen walk's tests.
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
 
 // For JitPack (and a later Maven Central release): com.metricsensei:analytics:<version>.

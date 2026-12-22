@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The view tag key that unmasks a view's text (and its descendants') in session replay: Analytics.unmask(view). -->
+<!--
+    The view tag keys of session replay: ms_unmask shows a view's text (and its descendants'), Analytics.unmask(view);
+    ms_private hides a view and everything in it, Analytics.markPrivate(view).
+-->
 <resources>
+    <item name="ms_private" type="id" />
     <item name="ms_unmask" type="id" />
 </resources>

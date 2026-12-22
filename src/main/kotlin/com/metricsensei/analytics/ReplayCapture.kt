@@ -7,6 +7,9 @@
 //   - TextView text is kept only when the view or an ancestor carries the unmask marker (the tag key
 //     R.id.ms_unmask, set by Analytics.unmask(view), or a view tag string starting "ms-unmask"); otherwise the label
 //     is a "text" box with no text. The site's maskText setting removes even that text again (Replay.kt).
+//   - A view with the private marker (the tag key R.id.ms_private, set by Analytics.markPrivate(view), or a view tag
+//     string starting "ms-private") is one "grey" box covering everything in it. Nothing inside is read, and it wins
+//     over the unmask marker.
 //   - WebView, SurfaceView, TextureView, VideoView, map views and camera previews are "grey" boxes.
 //   - Jetpack Compose: an AndroidComposeView draws everything itself, so it is one opaque view to this walk. Reading
 //     its semantics tree would need the Compose library (this SDK has no dependencies) or reflection into its
@@ -15,12 +18,14 @@
 //   - ImageView is an "image" box (never its pixels); a view with a background colour is a "box".
 //   - Hidden, fully transparent, zero-size and off-screen views (and their children) are skipped. The on-screen
 //     keyboard, when shown, is a grey box at the bottom.
-//   - At most 400 nodes, 200 characters of text, and the walk stops after looking at 5,000 views.
+//   - At most 400 nodes, 200 characters of text, and the walk stops after looking at 5,000 views; the
+//     whole screen is then one "grey" box on top, because what wasn't looked at may be private.
 // The replay controller (Replay.kt) decides when to call this (at most once a second, only with consent, the
 // site's setting on and the session sampled) and checks the result again before anything is sent.
 package com.metricsensei.analytics
 
 import android.app.Activity
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -36,7 +41,9 @@ import android.view.Window
 import android.view.WindowInsets
 import android.webkit.WebView
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.VideoView
 import java.util.Locale
@@ -52,6 +59,8 @@ internal object ReplayCapture {
     const val MAX_TEXT = 200
     /** The view tag string (or its start) that unmasks a view's text and its descendants'. */
     const val UNMASK = "ms-unmask"
+    /** The view tag string (or its start) that makes a view and everything in it private: one grey box. */
+    const val PRIVATE = "ms-private"
     /** The most views looked at per capture, so a huge tree can't hold the main thread. */
     const val MAX_VISITS = 5000
 
@@ -89,15 +98,32 @@ internal object ReplayCapture {
         root.getLocationOnScreen(loc)
         // The root's own left/top and translation are added back in visit(), so start from its parent's origin.
         visit(walk, root, loc[0] - root.left - root.translationX, loc[1] - root.top - root.translationY, false)
+        if (walk.visits >= MAX_VISITS) {
+            // What wasn't looked at may be private.
+            if (walk.nodes.size >= MAX_NODES) walk.nodes.removeAt(walk.nodes.size - 1)
+            add(walk, "grey", 0f, 0f, walk.screenW.toFloat(), walk.screenH.toFloat())
+        }
         addKeyboard(walk, root)
-        return ReplaySnapshot(walk.nodes, (walk.screenW / density).toDouble(), (walk.screenH / density).toDouble())
+        val whole = walk.nodes.size < MAX_NODES && walk.visits < MAX_VISITS
+        return ReplaySnapshot(
+            walk.nodes, (walk.screenW / density).toDouble(), (walk.screenH / density).toDouble(), whole,
+        )
     }
 
     /** Adds [view] (and, unless it is a leaf kind, its children) whose parent's content starts at ([ox], [oy]) px. */
     private fun visit(walk: Walk, view: View, ox: Float, oy: Float, unmaskedAbove: Boolean) {
         if (walk.nodes.size >= MAX_NODES || walk.visits >= MAX_VISITS) return
         walk.visits += 1
-        if (view.visibility != View.VISIBLE || view.alpha <= 0f || view.width <= 0 || view.height <= 0) return
+        if (view.visibility != View.VISIBLE) return
+        if (isPrivate(view)) {
+            // Also when it is transparent or has no size of its own: it still takes touches, or its children show.
+            val area = areaCovered(walk, view, ox, oy)
+            if (area.right > 0 && area.bottom > 0 && area.left < walk.screenW && area.top < walk.screenH) {
+                add(walk, "grey", area.left, area.top, area.right, area.bottom)
+            }
+            return
+        }
+        if (view.alpha <= 0f || view.width <= 0 || view.height <= 0) return
         val left = ox + view.left + view.translationX
         val top = oy + view.top + view.translationY
         val right = left + view.width * view.scaleX
@@ -145,6 +171,27 @@ internal object ReplayCapture {
         }
     }
 
+    /**
+     * The screen area in pixels that [view] and everything visible in it covers. A child may stick out of its
+     * parent, or the parent may have no size of its own, so the view's own box isn't enough to hide a private area.
+     */
+    private fun areaCovered(walk: Walk, view: View, ox: Float, oy: Float): RectF {
+        val left = ox + view.left + view.translationX
+        val top = oy + view.top + view.translationY
+        val area = RectF(left, top, left + view.width * view.scaleX, top + view.height * view.scaleY)
+        // Children can't show outside a view that its parent, or its own scrolling, cuts to its box.
+        val cut = (view.parent as? ViewGroup)?.clipChildren == true || view is ScrollView || view is HorizontalScrollView
+        if (view !is ViewGroup || cut) return area
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
+            if (child.visibility != View.VISIBLE) continue
+            if (walk.visits >= MAX_VISITS) return RectF(0f, 0f, walk.screenW.toFloat(), walk.screenH.toFloat())
+            walk.visits += 1
+            area.union(areaCovered(walk, child, left - view.scrollX, top - view.scrollY))
+        }
+        return area
+    }
+
     /** Appends one node, turning pixels into points (dp). The controller rounds the numbers. */
     private fun add(
         walk: Walk, kind: String, left: Float, top: Float, right: Float, bottom: Float,
@@ -161,11 +208,17 @@ internal object ReplayCapture {
     }
 
     /** True when [view] carries the unmask marker: the tag key R.id.ms_unmask, or a tag string "ms-unmask...". */
-    private fun hasUnmaskMarker(view: View): Boolean {
-        val keyed = view.getTag(R.id.ms_unmask)
-        if (keyed == true || keyed == UNMASK) return true
+    private fun hasUnmaskMarker(view: View): Boolean = hasMarker(view, R.id.ms_unmask, UNMASK)
+
+    /** True when [view] is marked private: the tag key R.id.ms_private, or a tag string "ms-private...". */
+    private fun isPrivate(view: View): Boolean = hasMarker(view, R.id.ms_private, PRIVATE)
+
+    /** True when [view]'s tag under [key] is set, or its own tag is a string starting with [marker]. */
+    private fun hasMarker(view: View, key: Int, marker: String): Boolean {
+        val keyed = view.getTag(key)
+        if (keyed == true || keyed == marker) return true
         val tag = view.tag
-        return tag is String && tag.startsWith(UNMASK)
+        return tag is String && tag.startsWith(marker)
     }
 
     /** True for views whose content can't be read or may be private: web, video, camera, maps, GL, Compose. */

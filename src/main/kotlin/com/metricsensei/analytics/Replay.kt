@@ -83,8 +83,16 @@ internal data class ReplayNode(
     val tx: String? = null,
 )
 
-/** What one capture saw: the nodes (back to front) and the screen's width and height in points (dp). */
-internal class ReplaySnapshot(val nodes: List<ReplayNode>, val width: Double, val height: Double)
+/**
+ * What one capture saw: the nodes (back to front) and the screen's width and height in points (dp). [whole] is false
+ * when a limit cut it short: a keypad or a private area may be missing, so no tap may be judged by it.
+ */
+internal class ReplaySnapshot(
+    val nodes: List<ReplayNode>,
+    val width: Double,
+    val height: Double,
+    val whole: Boolean = true,
+)
 
 /** Keeps the two small replay values on disk (the app's private preferences). Never used for recording data. */
 internal interface ReplayPrefs {
@@ -227,6 +235,8 @@ internal class ReplayController(
     /** This app launch's "tab" ID: 8 hexadecimal characters, new per launch. */
     private val tab = randomHex(8)
     private var recording: Recording? = null
+    /** The chunk being filled; also read on the main thread ([wantsTaps]). */
+    @Volatile
     private var open: OpenChunk? = null
     private val unsent = ArrayDeque<Outgoing>()
     private var lastCapture = Long.MIN_VALUE / 2
@@ -237,6 +247,9 @@ internal class ReplayController(
 
     /** Number of chunks waiting to be uploaded (for tests). */
     val unsentChunks: Int get() = unsent.size
+
+    /** True while a chunk is being recorded, so a tap could be kept. Safe to read on any thread. */
+    val wantsTaps: Boolean get() = open != null
 
     /** This launch's "tab" ID (for tests). */
     val tabId: String get() = tab
@@ -300,13 +313,19 @@ internal class ReplayController(
         this.active = active
     }
 
-    /** A tap at ([x], [y]) points; kept only while a chunk is being recorded, at most [MAX_TAPS] per chunk. */
-    fun addTap(x: Double, y: Double) {
+    /**
+     * A finger that went down at ([x], [y]) points at time [at], with [screen] as it was at that moment. Kept only
+     * while a chunk is being recorded (at most [MAX_TAPS] per chunk) and only when it can't give away what was typed:
+     * a tap on anything grey (a keypad, a private area, a web view), or on a screen that was cut short, is dropped.
+     */
+    fun addTap(x: Double, y: Double, at: Long, screen: ReplaySnapshot) {
         val chunk = open ?: return
+        if (!screen.whole || !ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x, y)) return
         val px = round(x) ?: return
         val py = round(y) ?: return
         if (!recordingNow() || open !== chunk || chunk.taps.length() >= MAX_TAPS) return
-        chunk.taps.put(JSONObject().put("at", clock()).put("x", px).put("y", py))
+        if (at < (recording?.st ?: return)) return // from before this recording began
+        chunk.taps.put(JSONObject().put("at", at).put("x", px).put("y", py))
     }
 
     /**
@@ -363,7 +382,7 @@ internal class ReplayController(
         // Consent withdrawn, opted out or reset while the screen was being read: the frame is thrown away.
         if (gen != generation || !recordingNow()) return
         val s = settings ?: return
-        val nodes = clean(shot.nodes, s.maskText)
+        val nodes = ReplayPrivacy.hideKeypads(clean(shot.nodes, s.maskText))
         screenW = round(shot.width) ?: 0.0
         screenH = round(shot.height) ?: 0.0
         val n = nodesJson(nodes)
@@ -394,7 +413,7 @@ internal class ReplayController(
         if (rec.seq >= MAX_SEQ) stoppedSessions.add(rec.sid)
         val body = JSONObject().put("wv", 1).put("site", site).put("app", app).put("sid", rec.sid)
             .put("vid", rec.vid).put("tab", tab).put("seq", seq).put("st", rec.st).put("os", "Android")
-            .put("lib", "android").put("sv", "1.4.0").put("sw", screenW).put("sh", screenH)
+            .put("lib", "android").put("sv", "1.5.0").put("sw", screenW).put("sh", screenH)
             .put("frames", chunk.frames).put("taps", chunk.taps)
         unsent.addLast(Outgoing(body, rec.sid))
         while (unsent.size > MAX_UNSENT) unsent.removeFirst()
