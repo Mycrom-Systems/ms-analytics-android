@@ -3,6 +3,9 @@
 package com.metricsensei.analytics
 
 import android.app.Activity
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.Bitmap
+import android.content.Context
 import android.graphics.Color
 import android.view.MotionEvent
 import android.view.View
@@ -161,6 +164,90 @@ class ReplayCaptureTest {
         assertFalse(tapKept(150.0, 150.0))
         assertTrue(read().nodes.none { it.k == "grey" })
         assertTrue(tapKept(150.0, 400.0))
+    }
+
+    /** One key of a pad that the app draws itself, all of it. */
+    private class DrawnKey(context: Context) : View(context)
+
+    /** Puts ten keys of 80 x 80 made by [key] in [parent], as on a phone's PIN pad. */
+    private fun placePad(parent: ViewGroup = root, key: () -> View) {
+        for (i in 0 until 10) {
+            place(key(), 45 + (if (i == 9) 1 else i % 3) * 110, 300 + i / 3 * 90, 80, 80, parent)
+        }
+    }
+
+    @Test
+    fun `a pad of keys the app draws one by one keeps no tap`() {
+        placePad { DrawnKey(activity) }
+        val screen = read()
+        assertTrue(screen.nodes.none { it.y >= top }) // nothing of it is sent
+        for (i in 0 until 10) assertFalse("$i", tapKept(85.0 + (if (i == 9) 1 else i % 3) * 110, 340.0 + i / 3 * 90))
+        assertTrue(tapKept(200.0, 100.0))
+    }
+
+    @Test
+    fun `a pad of keys with a drawing for a background keeps no tap`() {
+        val picture = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        placePad { View(activity).apply { background = BitmapDrawable(resources, picture) } }
+        assertFalse(tapKept(85.0, 340.0))
+        assertTrue(tapKept(200.0, 100.0))
+    }
+
+    /** What an app's own copy of Android's keypad view is called. */
+    private class KeyboardView(context: Context) : FrameLayout(context)
+
+    @Test
+    fun `Android's keypad view and copies of it are grey`() {
+        place(KeyboardView(activity), 0, 500, 390, 80)
+        assertFalse(tapKept(100.0, 540.0))
+        @Suppress("DEPRECATION")
+        val keypad = place(android.inputmethodservice.KeyboardView(activity, null), 0, 300, 390, 80)
+        read()
+        keypad.layout(0, 300, 390, 380) // without keys it asks for no size
+        assertFalse(tapKept(100.0, 340.0))
+        assertTrue(tapKept(100.0, 450.0))
+    }
+
+    /** What a Compose area looks like when an app that shrinks its code renamed its class after all. */
+    private class a(context: Context) : ViewGroup(context) {
+        init { setWillNotDraw(false) }
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+    }
+
+    @Test
+    fun `a Compose area whose class was renamed keeps no tap`() {
+        place(a(activity), 0, 100, 390, 400)
+        assertFalse(tapKept(195.0, 300.0))
+        assertTrue(tapKept(195.0, 550.0))
+    }
+
+    @Test
+    fun `a pad under too many transparent labels keeps no tap`() {
+        val clear = place(FrameLayout(activity).apply { alpha = 0f }, 0, 0, 390, 800)
+        repeat(ReplayCapture.MAX_NODES) { place(TextView(activity), it % 300, 0, 10, 10, clear) }
+        place(object : View(activity) {}, 0, 300, 390, 400)
+        assertFalse(read().whole)
+        assertFalse(tapKept(195.0, 400.0))
+    }
+
+    @Test
+    fun `a list with too many views outside the window keeps no tap`() {
+        val list = place(FrameLayout(activity).apply { clipChildren = false }, 0, 0, 390, 100)
+        repeat(3000) { place(FrameLayout(activity).apply { clipChildren = false }, 0, 5000, 10, 10, list) }
+        assertFalse(read().whole)
+    }
+
+    @Test
+    fun `a private view and a PIN pad that are turned keep their taps out`() {
+        val turned = place(FrameLayout(activity).apply { rotation = 90f }, 0, 0, 390, 390)
+        Analytics.markPrivate(place(View(activity), 0, 0, 100, 50, turned)) // now at the right, 340 to 390
+        val grey = read().nodes.single { it.k == "grey" }
+        assertEquals(listOf(340.0, top, 50.0, 100.0), listOf(grey.x, grey.y, grey.w, grey.h))
+        assertFalse(tapKept(360.0, 80.0))
+        assertTrue(tapKept(50.0, 25.0))
+        turned.removeAllViews()
+        for (i in 0 until 9) place(Button(activity), 20 + i % 3 * 110, 20 + i / 3 * 110, 80, 80, turned)
+        assertFalse(tapKept(330.0, 60.0))
     }
 
     @Test

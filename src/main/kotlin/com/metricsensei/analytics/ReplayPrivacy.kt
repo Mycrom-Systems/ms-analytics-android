@@ -11,24 +11,36 @@
 package com.metricsensei.analytics
 
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
 /** Finds keypads in a wireframe and decides which taps may be kept; see the file comment. */
 internal object ReplayPrivacy {
-    /** A key is at least this big and at most this big, in points (bigger things are cards or photos). */
+    /** A key is at least this big, in points. */
     private const val MIN_W = 4.0
-    private const val MAX_W = 360.0
     private const val MIN_H = 8.0
+    /** A key is at most this big, in points, or this share of the window when that is more (bigger things are cards). */
+    private const val MAX_W = 360.0
+    private const val MAX_W_SHARE = 0.36
     private const val MAX_H = 160.0
-    /** Centres this close, in points, are in the same row or column. */
+    private const val MAX_H_SHARE = 0.2
+    /** Centres this close, in points, are in the same column; in the same row also when they are a quarter key apart. */
     private const val NEAR = 8.0
-    /** Fewest keys that make a keypad: the digits 1 to 9, less one that is made differently (a 1 without letters). */
-    private const val MIN_KEYS = 8
+    /** Fewest keys in only two columns that make a keypad: all ten digits, five rows of two. */
+    private const val MIN_KEYS_OF_TWO = 10
+    /** Fewest keys that make a keypad: the digits 1 to 9, less two that are made differently or don't show. */
+    private const val MIN_KEYS = 7
     /** This many keys in one row are a row of digits, a letter keyboard or a calendar. */
     private const val LONG_ROW = 7
-    /** Rows of one keypad are at most this far apart, in points. */
+    /** Rows of one keypad are at most this far apart, in points, or this share of the window. */
     private const val MAX_PITCH = 220.0
+    private const val MAX_PITCH_SHARE = 0.3
+    /** A key by itself (a 0) this many rows above or below the others still belongs to them. */
+    private const val LONER = 2.5
+    /** The most comparisons for one screen: the search runs on the thread the app draws on. */
+    private const val MAX_WORK = 60_000
 
     /** A rectangle in screen points: left, top, right and bottom. */
     private class Area(val l: Double, val t: Double, val r: Double, val b: Double) {
@@ -42,9 +54,21 @@ internal object ReplayPrivacy {
     /** One possible key: its centre and size. */
     private class Cell(val x: Double, val y: Double, val w: Double, val h: Double)
 
-    /** [nodes] with every keypad replaced by one grey box, on top. The same list when there is none. */
-    fun hideKeypads(nodes: List<ReplayNode>): List<ReplayNode> {
-        val areas = keypads(nodes)
+    /** What one search may still spend, and the furthest apart two rows may be. */
+    private class Search(var work: Int, val pitch: Double) {
+        /** Counts [n] comparisons. False once there were too many: the search is given up. */
+        fun spend(n: Int): Boolean {
+            work -= n
+            return work >= 0
+        }
+    }
+
+    /**
+     * [nodes] with every keypad replaced by one grey box, on top. The same list when there is none. Null when there was
+     * too much to search: a keypad may be there, so the screen must be treated as one that couldn't be read whole.
+     */
+    fun hideKeypads(nodes: List<ReplayNode>): List<ReplayNode>? {
+        val areas = keypads(nodes) ?: return null
         if (areas.isEmpty()) return nodes
         // One box around areas that overlap, so the same pad found twice (keys and their labels) is one box.
         val merged = ArrayList<Area>()
@@ -65,15 +89,17 @@ internal object ReplayPrivacy {
 
     /** True when a tap at ([x], [y]) may be kept, given [screen] as it was when the finger went down. */
     fun tapAllowed(screen: ReplaySnapshot, x: Double, y: Double): Boolean =
-        screen.whole && tapAllowed(hideKeypads(screen.nodes + screen.unseen), x, y)
+        screen.whole && hideKeypads(screen.nodes + screen.unseen)?.let { tapAllowed(it, x, y) } == true
 
     /**
      * True when a tap at ([x], [y]) may be kept, given the screen as it was when the finger went down ([nodes],
-     * after [hideKeypads]). False on anything grey: a keypad, a private area, a web view, a map or anything else
-     * that can't be read.
+     * after [hideKeypads]). False on anything grey (a keypad, a private area, a web view, a map or anything else that
+     * can't be read) and on a password field.
      */
     fun tapAllowed(nodes: List<ReplayNode>, x: Double, y: Double): Boolean =
-        nodes.none { it.k == "grey" && x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h }
+        nodes.none {
+            (it.k == "grey" || it.k == "secure") && x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h
+        }
 
     /** [v] rounded to one decimal place. */
     private fun tenth(v: Double): Double = Math.round(v * 10.0) / 10.0
@@ -85,65 +111,123 @@ internal object ReplayPrivacy {
         return x >= a.l && x <= a.r && y >= a.t && y <= a.b && n.w * n.h <= (a.r - a.l) * (a.b - a.t)
     }
 
-    /** Every area of [nodes] laid out like a keypad. Only boxes and labels count: a grid of photos isn't one. */
-    private fun keypads(nodes: List<ReplayNode>): List<Area> {
-        val cells = nodes.filter { (it.k == "box" || it.k == "text") && it.w in MIN_W..MAX_W && it.h in MIN_H..MAX_H }
+    /**
+     * Every area of [nodes] laid out like a keypad. Only boxes and labels count: a grid of photos isn't one. Null when
+     * there was too much to look through.
+     */
+    private fun keypads(nodes: List<ReplayNode>): List<Area>? {
+        // The window reaches at least as far as what is in it.
+        val width = nodes.maxOfOrNull { it.x + it.w } ?: 0.0
+        val height = nodes.maxOfOrNull { it.y + it.h } ?: 0.0
+        val widths = MIN_W..max(MAX_W, MAX_W_SHARE * width)
+        val heights = MIN_H..max(MAX_H, MAX_H_SHARE * height)
+        val cells = nodes.filter { (it.k == "box" || it.k == "text") && it.w in widths && it.h in heights }
             .map { Cell(it.x + it.w / 2, it.y + it.h / 2, it.w, it.h) }
-        if (cells.size < LONG_ROW) return emptyList()
         val found = ArrayList<Area>()
-        for (seed in cells.distinctBy { Math.round(it.w) to Math.round(it.h) }) {
+        if (cells.size < MIN_KEYS) return found
+        val search = Search(MAX_WORK, max(MAX_PITCH, MAX_PITCH_SHARE * height))
+        // Widths a fifth apart find the same keys, so only one of them is tried.
+        val seeds = cells.distinctBy { Math.round(it.h) to floor(ln(it.w) / ln(1.2)) }
+        val seen = HashSet<List<Int>>()
+        for (seed in seeds) {
+            if (!search.spend(cells.size)) return null
             // Keys share a height; a label's width depends on its digit ("1" is narrower than "8").
-            val alike = cells.filter { abs(it.h - seed.h) <= 0.2 * seed.h && it.w >= 0.5 * seed.w && it.w <= 2 * seed.w }
-            if (alike.size >= LONG_ROW) found.addAll(keypadsIn(alike))
+            val alike = cells.indices.filter {
+                val c = cells[it]
+                abs(c.h - seed.h) <= 0.2 * seed.h && c.w >= 0.5 * seed.w && c.w <= 2 * seed.w
+            }
+            if (alike.size < MIN_KEYS || !seen.add(alike)) continue
+            if (!keypadsIn(alike.map { cells[it] }, search, found)) return null
         }
         return found
     }
 
-    /** The keypads among cells of one size. */
-    private fun keypadsIn(cells: List<Cell>): List<Area> {
-        val found = ArrayList<Area>()
+    /** Adds the keypads among cells of one size to [found]. False when that was too much work. */
+    private fun keypadsIn(cells: List<Cell>, search: Search, found: MutableList<Area>): Boolean {
         val rows = rowsOf(cells)
-        for (row in rows) {
-            if (columnsOf(row).size >= LONG_ROW) found.add(around(row, NEAR, row.maxOf { it.h }))
+        val centres = rows.map(::columnsOf)
+        for ((i, row) in rows.withIndex()) {
+            if (centres[i].size >= LONG_ROW) found.add(around(row, NEAR, row.maxOf { it.h }))
         }
-        for (template in rows) {
-            for (columns in evenRuns(columnsOf(template))) found.addAll(gridsIn(rows, columns))
+        val tried = HashSet<List<Long>>()
+        for (template in centres) {
+            for (columns in if (template.size == 2) listOf(template) else evenRuns(template)) {
+                if (!tried.add(columns.map { Math.round(it) })) continue
+                if (!search.spend(cells.size + rows.size * columns.size)) return false
+                gridsIn(rows, centres, columns, search.pitch, found)
+            }
         }
-        return found
+        return true
     }
 
-    /** The blocks of rows whose cells stand in [columns] and hold enough keys to be a keypad. */
-    private fun gridsIn(rows: List<List<Cell>>, columns: List<Double>): List<Area> {
-        val found = ArrayList<Area>()
-        val block = ArrayList<List<Cell>>()
+    /**
+     * Adds the blocks of rows whose keys stand in [columns] and are enough to be a keypad. [centres] are the rows'
+     * centres; rows more than [pitch] apart aren't one block.
+     */
+    private fun gridsIn(
+        rows: List<List<Cell>>, centres: List<List<Double>>, columns: List<Double>, pitch: Double,
+        found: MutableList<Area>,
+    ) {
+        val block = ArrayList<Int>()
         var keys = 0
         fun finish() {
-            if (block.size >= 2 && keys >= MIN_KEYS) {
-                val pitch = (block.last()[0].y - block[0][0].y) / (block.size - 1)
-                val step = (columns.last() - columns[0]) / (columns.size - 1)
-                found.add(around(block.flatten(), step / 2, pitch))
-            }
+            keypadArea(rows, centres, block, keys, columns)?.let(found::add)
             block.clear()
             keys = 0
         }
-        for (row in rows) {
-            val inColumns = row.filter { c -> columns.any { abs(c.x - it) <= NEAR } }
-            val count = columnsOf(inColumns).size
-            if (count < 2) continue // a lone cell isn't part of the grid
-            if (block.isNotEmpty() && row[0].y - block.last()[0].y > MAX_PITCH) finish()
-            block.add(inColumns)
+        for (i in rows.indices) {
+            val count = matches(centres[i], columns)
+            if (count < 2) continue // a row with one key isn't part of the grid
+            if (block.isNotEmpty() && rows[i][0].y - rows[block.last()][0].y > pitch) finish()
+            block.add(i)
             keys += count
         }
         finish()
-        return found
     }
+
+    /**
+     * The area of the keypad whose [block] of rows has [keys] keys in [columns], or null when they are too few. A key by
+     * itself in its row (the 7 when 8 and 9 don't show, the 0) counts too, but only one: a list below isn't more keys.
+     */
+    private fun keypadArea(
+        rows: List<List<Cell>>, centres: List<List<Double>>, block: List<Int>, keys: Int, columns: List<Double>,
+    ): Area? {
+        // One fewer here, for the key by itself.
+        if (block.size < 2 || keys < (if (columns.size == 2) MIN_KEYS_OF_TWO else MIN_KEYS - 1)) return null
+        val top = rows[block.first()][0].y
+        val bottom = rows[block.last()][0].y
+        val pitch = (bottom - top) / (block.size - 1)
+        val step = (columns.last() - columns[0]) / (columns.size - 1)
+        val reach = LONER * pitch
+        val alone = rows.filterIndexed { i, row ->
+            row[0].y >= top - reach && row[0].y <= bottom + reach && matches(centres[i], columns) == 1
+        }
+        if (keys + min(alone.size, 1) < MIN_KEYS) return null
+        val pad = around(cellsIn(block.map { rows[it] }, columns), step / 2, pitch)
+        return if (alone.isEmpty()) pad else pad.with(around(cellsIn(alone, columns), NEAR, NEAR))
+    }
+
+    /** How many of [columns] have a centre of [xs] in them; both are sorted. Plain loops: it runs for every row and grid. */
+    private fun matches(xs: List<Double>, columns: List<Double>): Int {
+        var count = 0
+        var i = 0
+        for (column in columns) {
+            while (i < xs.size && xs[i] < column - NEAR) i++
+            if (i < xs.size && xs[i] <= column + NEAR) count++
+        }
+        return count
+    }
+
+    /** The cells of [rows] that stand in one of [columns]. */
+    private fun cellsIn(rows: List<List<Cell>>, columns: List<Double>): List<Cell> =
+        rows.flatMap { row -> row.filter { c -> columns.any { abs(c.x - it) <= NEAR } } }
 
     /** Groups [cells] into rows by the height of their centres, top to bottom; each row is sorted left to right. */
     private fun rowsOf(cells: List<Cell>): List<List<Cell>> {
         val rows = ArrayList<ArrayList<Cell>>()
         for (c in cells.sortedBy { it.y }) {
             val row = rows.lastOrNull()
-            if (row != null && c.y - row[0].y <= NEAR) row.add(c) else rows.add(arrayListOf(c))
+            if (row != null && c.y - row[0].y <= max(NEAR, row[0].h / 4)) row.add(c) else rows.add(arrayListOf(c))
         }
         return rows.map { row -> row.sortedBy { it.x } }
     }
