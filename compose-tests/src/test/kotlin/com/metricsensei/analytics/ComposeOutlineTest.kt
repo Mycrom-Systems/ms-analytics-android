@@ -6,6 +6,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.view.ViewGroup.LayoutParams
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -34,6 +35,10 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -274,6 +279,111 @@ class ComposeOutlineTest {
             assertTrue("${screen.nodes}", screen.nodes.none { it.k == "input" || it.tx != null || it.bg == "#00ff00" })
             assertFalse(ReplayPrivacy.tapAllowed(screen, 50.0, 50.0))
         }
+    }
+
+    @Test
+    fun `a View in a private area that is scrolled under something stays hidden`() {
+        /** A private card form in a list scrolled by [by], under a bar of 60 points and before the text "Next". */
+        fun scrolled(by: Int, hidden: Modifier) = read {
+            Column(Modifier.fillMaxSize()) {
+                Text("Card", Modifier.height(60.dp))
+                Column(Modifier.height(300.dp).verticalScroll(ScrollState(by))) {
+                    Box(hidden) {
+                        AndroidView({ context ->
+                            LinearLayout(context).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setBackgroundColor(android.graphics.Color.GREEN)
+                                addView(TextView(context).apply { text = "Jane Doe"; Analytics.unmask(this) })
+                                addView(EditText(context).apply { setText("4111 1111") })
+                            }
+                        }, Modifier.size(300.dp, 100.dp))
+                    }
+                    Text("Next", Modifier.height(600.dp))
+                }
+            }
+        }
+        assertTrue(scrolled(50, Modifier).nodes.any { it.tx == "Jane Doe" }) // a View isn't clipped by Compose
+        // Partly and wholly under the bar, and private from the outside in or scaled as well.
+        for (by in listOf(0, 50, 95, 110)) {
+            for (hidden in listOf(Modifier.msPrivate(), Modifier.clearAndSetSemantics {}, Modifier.scale(0.5f).msPrivate())) {
+                val nodes = scrolled(by, hidden).nodes
+                assertTrue("$by $nodes", nodes.none { it.k == "input" || it.tx != null || it.bg == "#00ff00" })
+                assertEquals("$by $nodes", 2, nodes.count { it.k == "text" })
+            }
+        }
+    }
+
+    @Test
+    fun `keys that Compose only has a description of keep no tap`() {
+        /** A drawn key that takes touches itself; [mark] is all Compose knows of it. */
+        val key = @Composable { mark: Modifier -> Canvas(mark.size(64.dp).pointerInput(Unit) {}) { drawRect(Color.Gray) } }
+        for (mark in listOf(Modifier.semantics { contentDescription = "1" }, Modifier.testTag("key"))) {
+            val pad = read { Column { repeat(3) { Row { repeat(3) { key(mark) } } } } }
+            assertEquals(1, ReplayPrivacy.hideKeypads(pad.nodes + pad.unseen)!!.count { it.k == "grey" })
+            for (x in listOf(32.0, 96.0, 160.0)) assertFalse(ReplayPrivacy.tapAllowed(pad, x, 32.0))
+            assertFalse(ReplayPrivacy.tapAllowed(read { Column { key(mark) } }, 32.0, 32.0)) // one by itself neither
+        }
+        // Also with a digit in each: the text is known, what is around it isn't.
+        val texts = read {
+            Column { repeat(3) { Row { repeat(3) { Box(Modifier.testTag("key").size(64.dp)) { Text("1") } } } } }
+        }
+        assertTrue(texts.inside.none { texts.keepsTapOn(it) })
+    }
+
+    @Test
+    fun `a pad beside a field, or a tall picture behind a text, keeps no tap`() {
+        val beside = read {
+            Row {
+                BasicTextField("", {}, Modifier.size(100.dp, 40.dp))
+                Canvas(Modifier.size(240.dp, 40.dp)) { drawRect(Color.Gray) }
+            }
+        }
+        assertTrue(ReplayPrivacy.tapAllowed(beside, 50.0, 20.0))
+        assertFalse(ReplayPrivacy.tapAllowed(beside, 200.0, 20.0))
+        val picture = read {
+            Box {
+                Image(ColorPainter(Color.Red), "Keypad", Modifier.size(240.dp, 320.dp))
+                Text("1 2 3", Modifier.size(200.dp, 40.dp))
+            }
+        }
+        assertFalse(ReplayPrivacy.tapAllowed(picture, 50.0, 20.0))
+    }
+
+    @Test
+    fun `texts that can be tapped and Views don't give their width away`() {
+        val nodes = read {
+            Column(Modifier.fillMaxSize()) {
+                Text("$1,234.56", Modifier.clickable {})
+                Text("$1,234.56", Modifier.msPrivate())
+                AndroidView({ TextView(it).apply { text = "$1,234.56"; textSize = 21f } })
+            }
+        }.nodes
+        assertEquals("$nodes", listOf(2, 1), listOf("text", "grey").map { k -> nodes.count { it.k == k } })
+        for (n in nodes.filter { it.w < 390 }) {
+            assertEquals("$n", 0.0, n.x % 16, 0.0)
+            assertEquals("$n", 0.0, (n.x + n.w) % 16, 0.0)
+        }
+        // An area no wider than its text doesn't tell either.
+        read { Text("One") }
+        activity.setContentView(ComposeView(activity).apply { setContent { Text("$1,234.56") } }, LayoutParams(-2, -2))
+        val small = again()
+        assertEquals(0.0, small.nodes.last().w % 16, 0.0)
+        assertTrue("${small.nodes}", small.nodes.filter { it.w % 16 != 0.0 }.all { it.w == 390.0 })
+    }
+
+    @Test
+    fun `all the Compose areas of a screen share one time limit`() {
+        read { Text("One") }
+        var now = 0L
+        // Every look at the clock takes 1 ms, so one area is done in time and the rest aren't.
+        ComposeOutline.clock = { now += 1_000_000; now }
+        activity.setContentView(LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            repeat(5) { addView(ComposeView(activity).apply { setContent { Text("Area") } }) }
+        })
+        val screen = again()
+        assertTrue("${screen.outlines.size}", screen.outlines.size in 1..3)
+        assertEquals(5 - screen.outlines.size, screen.nodes.count { it.k == "grey" })
     }
 
     @Test

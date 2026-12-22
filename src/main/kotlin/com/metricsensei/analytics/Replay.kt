@@ -110,10 +110,19 @@ internal class ReplaySnapshot(
 )
 
 /**
- * One area shown as an outline: the [area] itself (its background), the nodes found in it, and what a tap there is judged
- * by, back to front ([judged]: also what is there without the outline knowing what it is).
+ * One area shown as an outline: the [area] itself (its background), the nodes found in it, and two lists that are never
+ * sent. A tap there is judged by [judged], back to front: where things really are, and what is there without the outline
+ * knowing what it is ([UNKNOWN]). [secret] is all of every private place, also what is scrolled out of view.
  */
-internal class ReplayOutline(val area: ReplayNode, val nodes: List<ReplayNode>, val judged: List<ReplayNode> = nodes)
+internal class ReplayOutline(
+    val area: ReplayNode, val nodes: List<ReplayNode>, val judged: List<ReplayNode> = nodes,
+    val secret: List<ReplayNode> = emptyList(),
+) {
+    companion object {
+        /** The kind of a thing in [judged] that Compose doesn't tell what it is. */
+        const val UNKNOWN = "unknown"
+    }
+}
 
 /** Keeps the two small replay values on disk (the app's private preferences). Never used for recording data. */
 internal interface ReplayPrefs {

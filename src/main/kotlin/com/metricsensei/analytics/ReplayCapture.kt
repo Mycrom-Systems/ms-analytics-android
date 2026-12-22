@@ -188,10 +188,12 @@ internal object ReplayCapture {
         when {
             walk.outlines && !unseen && isCompose(view) && outline(walk, view, box) -> {
                 // Views placed inside Compose (AndroidView) are drawn on top, as anywhere else.
-                val hidden = walk.areas.last().nodes.filter { it.k == "grey" }
+                val area = walk.areas.last()
                 val start = walk.nodes.size
                 if (view is ViewGroup) visitChildren(walk, view, at, unmasked, false)
-                if (walk.nodes.size > start) hide(walk, hidden, start)
+                val width = (walk.width / walk.density).toDouble()
+                for (i in start until walk.nodes.size) walk.nodes[i] = ComposeOutline.onGrid(walk.nodes[i], width)
+                if (walk.nodes.size > start) hide(walk, area, start)
                 return
             }
             isGrey(view) -> {
@@ -269,21 +271,26 @@ internal object ReplayCapture {
         walk.outlineLeft -= ComposeOutline.clock() - began
         if (read == null) return false
         add(walk, "box", box, bg = "#ffffff")
-        walk.areas.add(ReplayOutline(walk.nodes.last(), read.nodes, read.judged))
+        val area = walk.nodes.removeAt(walk.nodes.lastIndex)
+        walk.nodes.add(ComposeOutline.onGrid(area, (walk.width / walk.density).toDouble())) // it may be as wide as its text
+        walk.areas.add(ReplayOutline(area, read.nodes, read.judged, read.secret))
         walk.nodes.addAll(read.nodes)
         walk.unseen.addAll(read.keys)
         return true
     }
 
     /**
-     * Takes away the Views from node [start] on that reach into one of the [places] Compose hides (`msPrivate()`), and
-     * puts those places on top. A View's own box around the whole of it goes too: its colour may tell what was chosen.
+     * Takes away the Views from node [start] on that reach into a place Compose hides in [area] (`msPrivate()`), and puts
+     * the grey boxes of those places on top. All of the place counts: a View doesn't know what Compose scrolled out of
+     * view. A View's own box around the whole of it goes too: its colour may tell what was chosen.
      */
-    private fun hide(walk: Walk, places: List<ReplayNode>, start: Int) {
-        if (places.isEmpty()) return
+    private fun hide(walk: Walk, area: ReplayOutline, start: Int) {
+        if (area.secret.isEmpty()) return
+        val places = area.nodes.filter { it.k == "grey" }
         val views = walk.nodes.subList(start, walk.nodes.size)
         val kept = views.filter { v ->
-            v.k == "grey" || places.none { v.x < it.x + it.w && it.x < v.x + v.w && v.y < it.y + it.h && it.y < v.y + v.h }
+            val (x, y, w, h) = v.uncut ?: listOf(v.x, v.y, v.w, v.h)
+            v.k == "grey" || area.secret.none { x < it.x + it.w && it.x < x + w && y < it.y + it.h && it.y < y + h }
         }
         views.clear()
         walk.nodes.removeAll(places.toSet())

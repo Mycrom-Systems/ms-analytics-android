@@ -94,15 +94,21 @@ internal object ReplayPrivacy {
 
     /**
      * True when a tap at ([x], [y]) may be kept, given [screen] as it was when the finger went down. False when it was
-     * cut short, on anything grey, and in an outlined area where the front thing under the finger isn't known or is
-     * higher than a key or a row: what is drawn there could be a keypad.
+     * cut short, on anything grey, and in an outlined area where the front thing under the finger isn't known, or it or a
+     * picture behind it is higher than a key or a row: what is drawn there could be a keypad.
      */
     fun tapAllowed(screen: ReplaySnapshot, x: Double, y: Double): Boolean =
         screen.whole && hideKeypads(screen.nodes + screen.unseen)?.let { tapAllowed(it, x, y) } == true &&
             screen.outlines.all { o ->
-                val front = o.judged.lastOrNull { covers(it, x, y) }
-                !covers(o.area, x, y) || (front != null && maxOf(front.h, front.uncut?.get(3) ?: 0.0) <= ROW_HEIGHT)
+                val hit = o.judged.filter { covers(it, x, y) }
+                !covers(o.area, x, y) || (
+                    hit.isNotEmpty() && hit.last().k != ReplayOutline.UNKNOWN && !isHigh(hit.last()) &&
+                        hit.none { it.k == "image" && isHigh(it) }
+                    )
             }
+
+    /** True when all of [n], also what is scrolled out of view, is higher than a key or a row. */
+    private fun isHigh(n: ReplayNode) = max(n.h, n.uncut?.get(3) ?: 0.0) > ROW_HEIGHT
 
     /** True when ([x], [y]) is on [n]. */
     private fun covers(n: ReplayNode, x: Double, y: Double) = x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h

@@ -8,8 +8,8 @@
 // throws, and the area is then one grey box.
 //
 // What may leave the phone is decided here, and nothing is read that isn't sent:
-//   - Text is a bar: its two ends moved out to a grid, so they don't give the text away, and never a character, unless
-//     the app marked that very text with `Modifier.msUnmask()` and the site shows text.
+//   - Text is a bar, never a character, unless the app marked that very text with `Modifier.msUnmask()` and the site
+//     shows text. The left and right of bars, buttons and pictures are moved out to a grid, so they don't give a text away.
 //   - A field someone can type in is one empty box, as wide as the Compose area and always as high, because it may grow
 //     with what is typed. Nothing below it is looked at, so it looks the same empty or full.
 //   - `Modifier.msPrivate()`, and anything the app hides from accessibility services, is one grey box.
@@ -18,6 +18,7 @@ package com.metricsensei.analytics
 
 import android.view.View
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -29,6 +30,8 @@ import androidx.compose.ui.semantics.semantics
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
 
 /** The semantics key of [msPrivate]. */
 private val PrivateKey = SemanticsPropertyKey<Boolean>("MsPrivate")
@@ -54,8 +57,8 @@ internal object ComposeOutline {
     const val MAX_NANOS = 8_000_000L
     /** The most semantics nodes looked at. */
     private const val MAX_VISITS = 2000
-    /** A hidden text's bar begins and ends at a multiple of this many points. */
-    private const val TEXT_STEP = 16.0
+    /** Everything in an outline begins and ends at a multiple of this many points. */
+    private const val STEP = 16.0
     /** How high every field is, in points. */
     private const val FIELD_HEIGHT = 48.0
     /** The colour of a button or anything else that can be tapped (Compose doesn't say its own). */
@@ -68,19 +71,25 @@ internal object ComposeOutline {
     private class TooMuch : RuntimeException()
 
     /**
-     * What a Compose view shows: the [nodes] to send, and what a tap is judged by. [judged] is the same, back to front,
-     * with a box for everything else Compose tells about, though not what it is; [keys] are the pictures, as boxes: each
-     * could be one key of a keypad.
+     * What a Compose view shows: the [nodes] to send, and what the phone keeps to itself. [judged] is what a tap is judged
+     * by, back to front: the same things where they really are, and an [ReplayOutline.UNKNOWN] for everything else Compose
+     * tells about, though not what it is. [keys] are the pictures and the unknown things, as boxes: each could be one key
+     * of a keypad. [secret] is all of every private place, also what is scrolled out of view.
      */
-    class Read(val nodes: List<ReplayNode>, val judged: List<ReplayNode>, val keys: List<ReplayNode>)
+    class Read(
+        val nodes: List<ReplayNode>, val judged: List<ReplayNode>, val keys: List<ReplayNode>,
+        val secret: List<ReplayNode>,
+    )
 
     /** One read of a Compose view: what was found so far, how many nodes it may have and when it must be done. */
     private class Walk(
-        val density: Float, val showText: Boolean, val room: Int, val left: Double, val width: Double, val until: Long,
+        val density: Float, val showText: Boolean, val room: Int, val left: Double, val width: Double,
+        val window: Double, val until: Long,
     ) {
         val nodes = ArrayList<ReplayNode>()
         val judged = ArrayList<ReplayNode>()
         val keys = ArrayList<ReplayNode>()
+        val secret = ArrayList<ReplayNode>()
         var visits = 0
     }
 
@@ -92,24 +101,55 @@ internal object ComposeOutline {
     fun read(
         view: View, left: Float, top: Float, density: Float, showText: Boolean, room: Int, nanos: Long = MAX_NANOS,
     ): Read? = try {
-        val walk = Walk(
-            density, showText, room, (left / density).toDouble(), (view.width / density).toDouble(), clock() + nanos,
+        val window = (view.rootView.width / density).toDouble()
+        val area = onGrid(
+            ReplayNode("box", (left / density).toDouble(), 0.0, (view.width / density).toDouble(), 0.0), window,
         )
+        val walk = Walk(density, showText, room, area.x, area.w, window, clock() + nanos)
         val root = (view as RootForTest).semanticsOwner.unmergedRootSemanticsNode
         // Boxes come in the window's coordinates: move them by where the walk found the root.
         val origin = root.positionInWindow
         for (child in root.children) visit(walk, child, left - origin.x, top - origin.y)
-        Read(walk.nodes, walk.judged, walk.keys)
+        Read(walk.nodes, walk.judged, walk.keys, walk.secret)
     } catch (_: Throwable) {
         // Also LinkageError: a Compose version without one of these classes or methods.
         null
     }
 
-    /** The hidden text [n] with its ends moved out to the grid. Its real place stays in `uncut`, which is never sent. */
-    private fun bar(n: ReplayNode): ReplayNode {
-        val left = floor(n.x / TEXT_STEP) * TEXT_STEP
-        val right = ceil((n.x + n.w) / TEXT_STEP) * TEXT_STEP
-        return n.copy(x = left, w = right - left, uncut = n.uncut ?: listOf(n.x, n.y, n.w, n.h))
+    /**
+     * [n] with its left and right moved out to the grid, but not out of the window, [window] points wide: a text's width,
+     * or that of a button around it, would give the text away. Its real place stays in `uncut`, which is never sent.
+     * Fields and texts whose words show stay as they are.
+     */
+    fun onGrid(n: ReplayNode, window: Double): ReplayNode {
+        if (n.tx != null || n.k !in listOf("box", "text", "image", "grey")) return n
+        val l = max(floor(n.x / STEP) * STEP, min(0.0, n.x))
+        val r = min(ceil((n.x + n.w) / STEP) * STEP, max(window, n.x + n.w))
+        return n.copy(x = l, w = r - l, uncut = n.uncut ?: listOf(n.x, n.y, n.w, n.h))
+    }
+
+    /**
+     * All of [node] in points, also what is scrolled out of view, as a grey box. A View placed in it has the size it had
+     * before the app scaled or turned it, so both sizes count. ([dx], [dy]) as in [visit].
+     */
+    private fun whole(node: SemanticsNode, density: Float, dx: Float, dy: Float): ReplayNode {
+        val at = node.positionInWindow
+        val shown = node.boundsInWindow
+        val w = node.size.width.toFloat()
+        val h = node.size.height.toFloat()
+        // How far one pixel to the right and one down really go.
+        val inside = node.layoutInfo.coordinates
+        val zero = inside.localToWindow(Offset.Zero)
+        val right = (inside.localToWindow(Offset(1f, 0f)) - zero) * w
+        val down = (inside.localToWindow(Offset(0f, 1f)) - zero) * h
+        val corners = listOf(at, at + Offset(w, h), at + right, at + down, at + right + down)
+        val xs = corners.map { it.x } + if (shown.isEmpty) emptyList() else listOf(shown.left, shown.right)
+        val ys = corners.map { it.y } + if (shown.isEmpty) emptyList() else listOf(shown.top, shown.bottom)
+        return ReplayNode(
+            "grey", ((xs.minOf { it } + dx) / density).toDouble(), ((ys.minOf { it } + dy) / density).toDouble(),
+            ((xs.maxOf { it } - xs.minOf { it }) / density).toDouble(),
+            ((ys.maxOf { it } - ys.minOf { it }) / density).toDouble(),
+        )
     }
 
     /** Adds [node] and, unless it is a leaf kind, what is in it. ([dx], [dy]) moves them to where the walk found the root. */
@@ -135,22 +175,30 @@ internal object ComposeOutline {
                 ),
             )
         }
-        /** Adds [n], when it shows. */
-        fun add(n: ReplayNode) {
+        /** Adds [n], when it shows. [real] is the same thing where it really is. */
+        fun add(n: ReplayNode, real: ReplayNode = n) {
             if (!shows) return
             if (walk.nodes.size >= walk.room) throw TooMuch()
-            walk.nodes.add(n)
-            walk.judged.add(n)
+            walk.nodes.add(onGrid(n, walk.window))
+            walk.judged.add(real)
+        }
+        /** Adds a box that could be a key, for the keypad search only. */
+        fun addKey() {
+            if (walk.keys.size >= walk.room) throw TooMuch()
+            walk.keys.add(place("box"))
         }
         /** Adds a field: as wide as the area and always as high, so it looks the same whatever is in it. */
         fun addField(kind: String) {
             val whole = place(kind)
-            add(ReplayNode(kind, walk.left, whole.uncut?.get(1) ?: whole.y, walk.width, FIELD_HEIGHT))
+            add(ReplayNode(kind, walk.left, whole.uncut?.get(1) ?: whole.y, walk.width, FIELD_HEIGHT), whole)
         }
         val editable = SemanticsProperties.EditableText in has || SemanticsActions.SetText in has
         when {
             // Hidden from accessibility services with clearAndSetSemantics: what is really there isn't known.
-            PrivateKey in has || has.isClearingSemantics -> return add(place("grey"))
+            PrivateKey in has || has.isClearingSemantics -> {
+                walk.secret.add(whole(node, d, dx, dy))
+                return add(place("grey"))
+            }
             SemanticsProperties.Password in has -> return addField("secure")
             editable -> return addField("input")
         }
@@ -158,16 +206,19 @@ internal object ComposeOutline {
         if (SemanticsActions.OnClick in has) add(place("box", bg = BUTTON, r = 8.0))
         if (SemanticsProperties.Role in has && has.getOrNull(SemanticsProperties.Role) == Role.Image) {
             add(place("image"))
-            if (shows) walk.keys.add(place("box"))
+            if (shows) addKey()
         }
         if (SemanticsProperties.Text in has) {
             // The text itself is read only when it will be sent.
             val shown = walk.showText && UnmaskKey in has
             val tx = if (shown) has.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text } else null
-            add(place("text", tx = tx).let { if (tx == null) bar(it) else it })
+            add(place("text", tx = tx))
         }
         // Something is here that isn't told what it is, and it may cover what came before it.
-        if (shows && walk.judged.size == before) walk.judged.add(place("box"))
+        if (shows && walk.judged.size == before) {
+            walk.judged.add(place(ReplayOutline.UNKNOWN))
+            addKey()
+        }
         for (child in node.children) visit(walk, child, dx, dy)
     }
 }
