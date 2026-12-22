@@ -181,7 +181,7 @@ class ComposeOutlineTest {
         assertEquals(10, keys.size)
         assertTrue(keys.none { pad.keepsTapOn(it) })
         assertTrue(pad.keepsTapOn(pad.inside.first { it.k == "text" }))
-        assertEquals(1, ReplayPrivacy.hideKeypads(pad.nodes).count { it.k == "grey" })
+        assertEquals(1, ReplayPrivacy.hideKeypads(pad.nodes)!!.count { it.k == "grey" })
         val drawn = read { Canvas(Modifier.size(300.dp)) { drawRect(Color.Gray) } }
         assertFalse(ReplayPrivacy.tapAllowed(drawn, 150.0, 150.0))
     }
