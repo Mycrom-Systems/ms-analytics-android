@@ -79,11 +79,14 @@ Masking (all on the device, before anything leaves the screen walk):
 - `Analytics.markPrivate(view)` (or the view tag string `"ms-private"`) hides a view and everything in it: one grey
   box, nothing in it is read and no tap on it is recorded. It wins over any unmask.
 - A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
-  box. Don't rely on that alone. Not found: keys in a ring (a dial) or another uneven layout, fewer than seven
-  digits on screen at once, keys that are images, digits in only two columns that aren't all there, and a pad on a
-  canvas that has other views in it. Mark every PIN pad private.
-- The same rule makes other grids of buttons or labels in three or more even columns (tables, calendars, tiles) grey
-  when seven or more cells are on screen, and taps on them aren't recorded. That is the safe side.
+  box. Don't rely on that alone. Not found: keys in a ring (a dial), a turned pad, rows shifted sideways or a middle
+  column set lower, fewer than seven keys on screen at once, keys taller than a fifth of the screen, keys that are
+  images, digits with letters of the same size beside them, digits in only two columns that aren't all there, and a
+  pad on a canvas that has other views in it. Mark every PIN pad private.
+- The same rule makes many ordinary screens grey, in part or as a whole, and no tap on the grey is recorded: a feed with
+  three buttons under each post, a list with three values in a row (name, quantity, price) from about four rows on, a
+  product grid in three columns, wrapped tag chips, tables, calendars, and often a settings list with a label and a
+  value in each row. That is the safe side, but heatmaps of such screens will be nearly empty.
 - Text fields (`EditText`) are empty boxes and password fields "secure" boxes; they can never be unmasked.
 - Images are placeholder boxes. WebView, maps, video, camera previews, SurfaceView/TextureView and the on-screen
   keyboard are grey boxes. Dialogs and other windows in front of the activity are not recorded (that second is
@@ -95,8 +98,8 @@ Masking (all on the device, before anything leaves the screen walk):
   holds for the first tap on a PIN pad that has just opened. Taps on a transparent keypad, and on a big custom view that
   draws itself (its class is the app's own and it has no views in it), are dropped as well. So are taps on a password
   field, and all taps until the service has answered in this app run.
-- A screen with 400 boxes or more, or with too many labels in no order to look through for keypads, is one grey box
-  and keeps no tap.
+- A screen with 400 boxes or more, or with too many labels to look through for keypads (about 200 of different widths
+  can be enough), is one grey box and keeps no tap.
 
 ### Outlines of Compose screens
 With "Show SwiftUI and Compose screens" on (off by default), a Compose area is recorded as bars where its texts are, and

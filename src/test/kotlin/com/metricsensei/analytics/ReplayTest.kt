@@ -472,6 +472,13 @@ class ReplayTest {
     }
 
     @Test
+    fun `a key alone on the very edge of its column doesn't stop the search`() {
+        val keys = List(9) { ReplayNode("box", 20.4 + it % 3 * 100, 70.0 + it / 3 * 80, 80.0, 60.0) }
+        val nodes = ReplayPrivacy.hideKeypads(keys + ReplayNode("box", 28.4, 310.0, 80.0, 60.0))!!
+        assertFalse(ReplayPrivacy.tapAllowed(nodes, 60.0, 100.0))
+    }
+
+    @Test
     fun `the shared cases of which taps are kept`() {
         val cases = JSONObject(javaClass.classLoader!!.getResource("tap_vectors.json")!!.readText()).getJSONArray("cases")
         assertTrue(cases.length() >= 10)
