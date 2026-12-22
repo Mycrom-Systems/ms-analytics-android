@@ -10,3 +10,5 @@
 -keepnames class **.AdView
 -keepnames class **.NativeAdView
 -keepnames class androidx.compose.ui.platform.AndroidComposeView
+# ComposeOutline.kt is compiled against Compose, which an app without Compose doesn't have. It is never loaded there.
+-dontwarn androidx.compose.**

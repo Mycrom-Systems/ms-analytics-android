@@ -290,7 +290,7 @@ object Analytics {
      * second (a busy main thread just skips that second). Also puts the tap observer on the activity's window.
      * Runs on the worker thread; null when no activity is on screen.
      */
-    private fun captureScreen(): ReplaySnapshot? {
+    private fun captureScreen(settings: ReplaySettings): ReplaySnapshot? {
         val result = AtomicReference<ReplaySnapshot?>(null)
         val skipped = AtomicBoolean(false)
         val done = CountDownLatch(1)
@@ -299,7 +299,7 @@ object Analytics {
                 if (!skipped.get()) {
                     current?.get()?.let { activity ->
                         observeTaps(activity)
-                        result.set(ReplayCapture.capture(activity))
+                        result.set(ReplayCapture.capture(activity, settings.maskText, settings.outlines))
                     }
                 }
             } catch (_: Throwable) {
@@ -321,10 +321,11 @@ object Analytics {
         if (cb is ReplayTapObserver) return
         val density = activity.resources.displayMetrics.density
         window.callback = ReplayTapObserver(cb, density) { x, y ->
-            if (replayOn && replay.wantsTaps) {
+            val settings = replay.tapSettings
+            if (replayOn && settings != null) {
                 // Read now, before the app reacts to the finger: the last frame may be from before a PIN pad opened.
                 val at = System.currentTimeMillis()
-                val screen = ReplayCapture.capture(activity)
+                val screen = ReplayCapture.capture(activity, maskText = true, outlines = settings.outlines)
                 if (screen != null) run { replay.addTap(x, y, at, screen) }
             }
         }

@@ -46,7 +46,7 @@ class ReplayCaptureTest {
     /** What the screen shows, laid out first. */
     private fun read(): ReplaySnapshot {
         ShadowLooper.idleMainLooper()
-        return ReplayCapture.capture(activity)!!
+        return ReplayCapture.capture(activity, maskText = false, outlines = true)!!
     }
 
     /** The top of [root] on the screen (below the title bar), in points. */
@@ -55,7 +55,7 @@ class ReplayCaptureTest {
     /** True when a tap at ([x], [y]) inside [root] would be recorded. */
     private fun tapKept(x: Double, y: Double): Boolean {
         val screen = read()
-        return screen.whole && ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x, top + y)
+        return ReplayPrivacy.tapAllowed(screen, x, top + y)
     }
 
     @Test

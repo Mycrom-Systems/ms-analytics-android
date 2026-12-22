@@ -37,20 +37,25 @@ internal fun replaySampled(sid: String, sample: Double): Boolean {
 /**
  * The site's replay settings, as the latest /v1/app answer gave them ("replay": {"on", "sample", "maskText"}).
  * [on]: the site records sessions; [sample]: the share of sessions recorded, 0-100; [maskText]: all text is masked,
- * even text the app unmasked.
+ * even text the app unmasked; [outlines]: Jetpack Compose areas are shown as outlines instead of one grey box.
  */
-internal data class ReplaySettings(val on: Boolean, val sample: Double, val maskText: Boolean) {
+internal data class ReplaySettings(
+    val on: Boolean,
+    val sample: Double,
+    val maskText: Boolean,
+    val outlines: Boolean = false,
+) {
     companion object {
         /**
          * Reads the "replay" object of a /v1/app answer; null (replay off) when there is none. A sample outside
-         * 0-100 is clamped and a missing one counts as 0; a missing maskText counts as true. So a malformed answer
-         * never records more than the site asked for.
+         * 0-100 is clamped and a missing one counts as 0; a missing maskText counts as true and missing
+         * outlines as false. So a malformed answer never records more than the site asked for.
          */
         fun parse(raw: JSONObject?): ReplaySettings? {
             if (raw == null) return null
             val s = raw.opt("sample")
             val sample = if (s is Number && s.toDouble().isFinite()) s.toDouble().coerceIn(0.0, 100.0) else 0.0
-            return ReplaySettings(raw.opt("on") == true, sample, raw.opt("maskText") != false)
+            return ReplaySettings(raw.opt("on") == true, sample, raw.opt("maskText") != false, raw.opt("outlines") == true)
         }
 
         /** Reads settings saved by [toSaved]; null when there are none or they can't be read. */
@@ -62,7 +67,8 @@ internal data class ReplaySettings(val on: Boolean, val sample: Double, val mask
     }
 
     /** These settings as text for the app's private preferences (kept on the phone, never sent). */
-    fun toSaved(): String = JSONObject(mapOf("on" to on, "sample" to sample, "maskText" to maskText)).toString() // not sent
+    fun toSaved(): String =
+        JSONObject(mapOf("on" to on, "sample" to sample, "maskText" to maskText, "outlines" to outlines)).toString()
 }
 
 /**
@@ -85,14 +91,19 @@ internal data class ReplayNode(
 
 /**
  * What one capture saw: the nodes (back to front) and the screen's width and height in points (dp). [whole] is false
- * when a limit cut it short: a keypad or a private area may be missing, so no tap may be judged by it.
+ * when a limit cut it short: a keypad or a private area may be missing, so no tap may be judged by it. [outlines] are
+ * the Compose areas shown as outlines; their nodes are in [nodes] too.
  */
 internal class ReplaySnapshot(
     val nodes: List<ReplayNode>,
     val width: Double,
     val height: Double,
     val whole: Boolean = true,
+    val outlines: List<ReplayOutline> = emptyList(),
 )
+
+/** One area shown as an outline: the [area] itself (its background) and the nodes found in it. */
+internal class ReplayOutline(val area: ReplayNode, val nodes: List<ReplayNode>)
 
 /** Keeps the two small replay values on disk (the app's private preferences). Never used for recording data. */
 internal interface ReplayPrefs {
@@ -105,14 +116,15 @@ internal interface ReplayPrefs {
 
 /**
  * Records and uploads session replay; see the file comment. [clock] is milliseconds since the epoch; [capture]
- * returns the current screen (already masked by the capture code) or null when there is nothing to capture;
+ * returns the current screen for the settings in force (already masked by the capture code) or null when there is
+ * nothing to capture;
  * [send] POSTs a JSON body and returns the answer, or null when there was none; [session] gives the events' current
  * session ID ("" when there is none yet) and visitor ID (null before configure), so a recording and its events
  * share one session and visitor. [randomHex] makes this launch's "tab" ID.
  */
 internal class ReplayController(
     private val clock: () -> Long,
-    private val capture: () -> ReplaySnapshot?,
+    private val capture: (ReplaySettings) -> ReplaySnapshot?,
     private val send: (url: String, body: JSONObject) -> Answer?,
     private val session: () -> Pair<String, String?>,
     private val prefs: ReplayPrefs,
@@ -220,6 +232,8 @@ internal class ReplayController(
     private var site = ""
     private var app = ""
     private var endpoint = ""
+    /** The site's settings; also read on the main thread ([tapSettings]). */
+    @Volatile
     private var settings: ReplaySettings? = null
     private var consent = false
     private var optedOut = false
@@ -248,8 +262,8 @@ internal class ReplayController(
     /** Number of chunks waiting to be uploaded (for tests). */
     val unsentChunks: Int get() = unsent.size
 
-    /** True while a chunk is being recorded, so a tap could be kept. Safe to read on any thread. */
-    val wantsTaps: Boolean get() = open != null
+    /** The settings to read the screen with for a tap, or null when no tap could be kept. Safe on any thread. */
+    val tapSettings: ReplaySettings? get() = settings?.takeIf { open != null }
 
     /** This launch's "tab" ID (for tests). */
     val tabId: String get() = tab
@@ -320,7 +334,7 @@ internal class ReplayController(
      */
     fun addTap(x: Double, y: Double, at: Long, screen: ReplaySnapshot) {
         val chunk = open ?: return
-        if (!screen.whole || !ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x, y)) return
+        if (!ReplayPrivacy.tapAllowed(screen, x, y)) return
         val px = round(x) ?: return
         val py = round(y) ?: return
         if (!recordingNow() || open !== chunk || chunk.taps.length() >= MAX_TAPS) return
@@ -372,25 +386,30 @@ internal class ReplayController(
     /** Asks the capture code for a frame and keeps it when the screen changed. */
     private fun captureFrame() {
         if (!recordingNow()) return
+        val asked = settings ?: return
         val gen = generation
         lastCapture = clock()
         val shot = try {
-            capture()
+            capture(asked)
         } catch (_: Exception) {
             null
         } ?: return
         // Consent withdrawn, opted out or reset while the screen was being read: the frame is thrown away.
         if (gen != generation || !recordingNow()) return
         val s = settings ?: return
+        if (shot.outlines.isNotEmpty() && !s.outlines) return // switched off meanwhile
         val nodes = ReplayPrivacy.hideKeypads(clean(shot.nodes, s.maskText))
         screenW = round(shot.width) ?: 0.0
         screenH = round(shot.height) ?: 0.0
         val n = nodesJson(nodes)
-        val key = screenName + "\u0000" + n.toString()
+        val outlined = shot.outlines.isNotEmpty()
+        val key = "$screenName\u0000$outlined$n"
         if (key == lastKey) return
         lastKey = key
         val at = clock()
         val frame = JSONObject().put("at", at).put("s", screenName).put("n", n)
+        // Marks a frame that shows Compose as outlines, so the service can take them out when the site turned them off.
+        if (outlined) frame.put("ol", 1)
         val bytes = frame.toString().toByteArray(Charsets.UTF_8).size + 1
         val room = MAX_BODY - HEADER_ROOM
         if (bytes > room) return // one frame bigger than a chunk may be: skipped
@@ -413,7 +432,7 @@ internal class ReplayController(
         if (rec.seq >= MAX_SEQ) stoppedSessions.add(rec.sid)
         val body = JSONObject().put("wv", 1).put("site", site).put("app", app).put("sid", rec.sid)
             .put("vid", rec.vid).put("tab", tab).put("seq", seq).put("st", rec.st).put("os", "Android")
-            .put("lib", "android").put("sv", "1.5.0").put("sw", screenW).put("sh", screenH)
+            .put("lib", "android").put("sv", "1.6.0").put("sw", screenW).put("sh", screenH)
             .put("frames", chunk.frames).put("taps", chunk.taps)
         unsent.addLast(Outgoing(body, rec.sid))
         while (unsent.size > MAX_UNSENT) unsent.removeFirst()

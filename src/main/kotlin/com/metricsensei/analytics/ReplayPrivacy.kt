@@ -64,12 +64,24 @@ internal object ReplayPrivacy {
     }
 
     /**
+     * True when a tap at ([x], [y]) may be kept, given [screen] as it was when the finger went down. False when it was
+     * cut short, on anything grey, and in an outlined area where the tap meets nothing the outline shows: what is
+     * drawn there without saying so could be a keypad.
+     */
+    fun tapAllowed(screen: ReplaySnapshot, x: Double, y: Double): Boolean =
+        screen.whole && tapAllowed(hideKeypads(screen.nodes), x, y) &&
+            screen.outlines.all { o -> !covers(o.area, x, y) || o.nodes.any { covers(it, x, y) } }
+
+    /** True when ([x], [y]) is on [n]. */
+    private fun covers(n: ReplayNode, x: Double, y: Double) = x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h
+
+    /**
      * True when a tap at ([x], [y]) may be kept, given the screen as it was when the finger went down ([nodes],
      * after [hideKeypads]). False on anything grey: a keypad, a private area, a web view, a map or anything else
      * that can't be read.
      */
     fun tapAllowed(nodes: List<ReplayNode>, x: Double, y: Double): Boolean =
-        nodes.none { it.k == "grey" && x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h }
+        nodes.none { it.k == "grey" && covers(it, x, y) }
 
     /** [v] rounded to one decimal place. */
     private fun tenth(v: Double): Double = Math.round(v * 10.0) / 10.0

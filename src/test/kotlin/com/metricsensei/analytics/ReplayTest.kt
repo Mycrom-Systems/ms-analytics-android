@@ -110,7 +110,7 @@ class ReplayTest {
         assertEquals(1_700_000_000_000L, body.getLong("st"))
         assertEquals("Android", body.getString("os"))
         assertEquals("android", body.getString("lib"))
-        assertEquals("1.5.0", body.getString("sv"))
+        assertEquals("1.6.0", body.getString("sv"))
         assertEquals(390.0, body.getDouble("sw"), 0.0)
         assertEquals(844.0, body.getDouble("sh"), 0.0)
         val frames = body.getJSONArray("frames")
@@ -461,10 +461,10 @@ class ReplayTest {
 
     @Test
     fun `taps are kept only while recording, in the chunk being filled`() {
-        assertFalse(replay.wantsTaps)
+        assertFalse(replay.tapSettings != null)
         tap(10.0, 10.0) // no open chunk yet: dropped
         run(2)
-        assertTrue(replay.wantsTaps)
+        assertTrue(replay.tapSettings != null)
         tap(100.04, 200.06)
         replay.flush()
         val taps = sent[0].body.getJSONArray("taps")

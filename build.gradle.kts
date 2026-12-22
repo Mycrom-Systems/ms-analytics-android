@@ -2,11 +2,12 @@
 plugins {
     id("com.android.library") version "8.7.3"
     kotlin("android") version "2.1.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.1.0" apply false
     `maven-publish`
 }
 
 group = "com.metricsensei"
-version = "1.5.0"
+version = "1.6.0"
 
 android {
     namespace = "com.metricsensei.analytics"
@@ -27,6 +28,8 @@ android {
 // Unit tests run on the JVM (./gradlew test). The Android SDK's org.json is only a stub there, so the tests get the
 // real one; neither is part of what apps install.
 dependencies {
+    // For ComposeOutline.kt only: apps bring their own Compose, or none. The oldest version it is checked against.
+    compileOnly("androidx.compose.ui:ui:1.5.4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     // Real Android Views on the JVM, for the screen walk's tests.
