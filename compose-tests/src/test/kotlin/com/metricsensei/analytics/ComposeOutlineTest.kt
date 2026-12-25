@@ -401,6 +401,40 @@ class ComposeOutlineTest {
     }
 
     @Test
+    fun `a tap on what sticks out of a private View is dropped`() {
+        val panel = @Composable { hidden: Modifier ->
+            Box(Modifier.fillMaxSize()) {
+                Column { repeat(20) { Text("Row", Modifier.width(390.dp).height(40.dp)) } }
+                Box(hidden) {
+                    AndroidView({ context ->
+                        FrameLayout(context).apply {
+                            clipChildren = false
+                            addView(SurfaceView(context), FrameLayout.LayoutParams(200, 80).apply { topMargin = 150 })
+                        }
+                    }, Modifier.size(300.dp, 100.dp))
+                }
+            }
+        }
+        val screen = read { panel(Modifier.msPrivate()) }
+        assertFalse(ReplayPrivacy.tapAllowed(screen, 5.0, 190.0))
+        assertTrue("on the row beside it", ReplayPrivacy.tapAllowed(screen, 2.0, 300.0))
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-420dpi")
+    fun `a View right below a private place stays, also where a point isn't a whole number of pixels`() {
+        for (height in 20..60) {
+            val nodes = read {
+                Column(Modifier.padding(top = 11.dp)) {
+                    Box(Modifier.size(200.dp, height.dp).msPrivate())
+                    AndroidView({ TextView(it).apply { text = "Next" } }, Modifier.size(200.dp, 40.dp))
+                }
+            }.nodes
+            assertEquals("$height $nodes", 1, nodes.count { it.k == "text" })
+        }
+    }
+
+    @Test
     fun `an area is grey when its private places are too many or take too long`() {
         /** A private column moved out of its box, with [count] texts in it. */
         fun places(count: Int) {

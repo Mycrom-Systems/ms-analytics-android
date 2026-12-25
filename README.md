@@ -108,11 +108,13 @@ boxes for its buttons, pictures and fields. What leaves the phone:
   doesn't give the words away. `Modifier.msUnmask()` on a `Text` shows the
   words of that one text, at their exact width. Use it only for fixed words such as a heading, never for a name, a message or account details. The
   site's "hide all text" setting overrides it.
-- A field someone types in is one empty box as wide as the Compose area, the same empty or full. Nothing in it is looked
-  at. What stands beside or under a field that grows still moves with it, and hints at how much was typed: mark such a
+- A field someone types in is one empty box as wide as the Compose area, the same empty or full. In it the
+  SDK looks only for what you marked private. What stands beside or under a field that grows still moves with it, and
+  hints at how much was typed: mark such a
   field and what is around it private.
 - `Modifier.msPrivate()` hides a composable and everything in it, Android Views (`AndroidView`) included: one grey box,
-  no tap recorded.
+  no tap recorded. Of an Android View that touches it, or that lies where a private list goes on out of sight, nothing is
+  shown either. So a View just below a private list can disappear when the list gets long.
 - Content descriptions, states (checked, selected, progress) and test tags are never read. A composable that clears its
   semantics is a grey box. Compose doesn't tell its colours, but Android Views in it show their background colour.
 - A tap on an Android View inside Compose, or on something Compose has only a description or a test tag of, is dropped.

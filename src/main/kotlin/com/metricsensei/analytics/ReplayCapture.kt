@@ -69,6 +69,8 @@ internal object ReplayCapture {
     const val MAX_VISITS = 5000
     /** The most views looked at outside the window (a long list that isn't clipped). */
     private const val MAX_OUTSIDE = 3000
+    /** A View beside a private place touches it by less than this, in points, when pixels are turned into points. */
+    private const val SLACK = 0.01
     /** A view that draws itself and is bigger than this both ways, in points, could hold a keypad. */
     private const val CANVAS = 100f
     /** Packages whose views show everything they are through their type: never an unknown drawing. */
@@ -306,7 +308,7 @@ internal object ReplayCapture {
         val box = at.boxOf(view)
         val own = listOf(box.left / d, box.top / d, box.width() / d, box.height() / d).map { it.toDouble() }
         if (area.secret.isNotEmpty() && (added.map { it.uncut ?: listOf(it.x, it.y, it.w, it.h) } + listOf(own)).any { (x, y, w, h) ->
-                area.secret.any { x < it.x + it.w && it.x < x + w && y < it.y + it.h && it.y < y + h }
+                area.secret.any { x + SLACK < it.x + it.w && it.x + SLACK < x + w && y + SLACK < it.y + it.h && it.y + SLACK < y + h }
             }
         ) {
             added.mapTo(walk.unseen) { ReplayNode("grey", it.x, it.y, it.w, it.h) }
