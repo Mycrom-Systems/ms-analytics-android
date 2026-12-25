@@ -390,7 +390,7 @@ internal class Tracker(
         val first = batch.first()
         return JSONObject().put("v", 1).put("site", siteId).put("app", appId).put("b", first.batch)
             .put("sid", first.sid).put("vid", first.vid ?: visitorId()).put("ev", ev).put("os", "Android")
-            .put("lang", language()).put("sv", "1.5.0")
+            .put("lang", language()).put("sv", "1.6.0")
     }
 
     /** Reports a failure of this SDK itself to the platform's failures dataset (POST /v1/errors, read by
@@ -398,7 +398,7 @@ internal class Tracker(
     private fun report(step: String, name: String, message: String) {
         if (reportsLeft <= 0) return
         reportsLeft -= 1
-        val body = JSONObject().put("v", 1).put("src", "android").put("sv", "1.5.0").put("where", step)
+        val body = JSONObject().put("v", 1).put("src", "android").put("sv", "1.6.0").put("where", step)
             .put("name", name).put("msg", message).put("site", siteId).put("os", "Android $osVersion")
         send(errorsEndpoint, body)
     }

@@ -51,7 +51,7 @@ class ReplayCaptureTest {
     /** What the screen shows, laid out first. */
     private fun read(): ReplaySnapshot {
         ShadowLooper.idleMainLooper()
-        return ReplayCapture.capture(activity)!!
+        return ReplayCapture.capture(activity, maskText = false, outlines = true)!!
     }
 
     /** The top of [root] in the window (below the title bar), in points. */
@@ -155,7 +155,7 @@ class ReplayCaptureTest {
         empty.addView(inside)
         read()
         inside.layout(0, 0, 100, 100)
-        assertTrue(ReplayCapture.capture(activity)!!.nodes.any { it.k == "grey" })
+        assertTrue(ReplayCapture.capture(activity, maskText = false, outlines = true)!!.nodes.any { it.k == "grey" })
     }
 
     @Test

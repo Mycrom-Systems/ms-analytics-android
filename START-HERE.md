@@ -37,7 +37,10 @@ and session replay wireframes to `/v1/app/replay`.
   drops all taps sent by versions before this.
 - Views that must stay grey are known by class name; `consumer-rules.pro` keeps those names in apps that shrink their
   code (without it Compose's view is renamed and passes for an ordinary one). A name added to `GREY_NAMES` goes there too.
-- Compose screens are one grey box (no Compose dependency); see the comment at the top of `ReplayCapture.kt`.
+- Compose screens are one grey box, or outlines when `/v1/app` answers `replay.outlines` true (`ComposeOutline.kt`,
+  frames marked `"ol": 1`). The SDK is compiled against an old Compose (`compileOnly`) and never brings it along. Its
+  tests are in `compose-tests/` (never published): `./gradlew :compose-tests:testDebugUnitTest -PcomposeVersion=1.13.1`.
+  Never read a text that isn't sent, a description, a state or a test tag there.
 
 ## Read next
 - `README.md`: Use, Delivery, Releasing.
