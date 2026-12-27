@@ -27,6 +27,8 @@ class ReplayTest {
     private var sid = sid42
     private var captures = 0
     private var counter = 0
+    /** Whether the last capture was asked for outlines. */
+    private var askedOutlines: Boolean? = null
     /** What the fake capture returns next; a function so each call can differ. */
     private var frame: () -> ReplaySnapshot? = { screenWith("label ${counter++}") }
     private val sent = mutableListOf<Sent>()
@@ -53,6 +55,7 @@ class ReplayTest {
             clock = { now },
             capture = {
                 captures += 1
+                askedOutlines = it.outlines
                 frame()
             },
             send = { url, body ->
@@ -111,7 +114,7 @@ class ReplayTest {
         assertEquals(1_700_000_000_000L, body.getLong("st"))
         assertEquals("Android", body.getString("os"))
         assertEquals("android", body.getString("lib"))
-        assertEquals("1.5.0", body.getString("sv"))
+        assertEquals("1.6.0", body.getString("sv"))
         assertEquals(390.0, body.getDouble("sw"), 0.0)
         assertEquals(844.0, body.getDouble("sh"), 0.0)
         val frames = body.getJSONArray("frames")
@@ -449,6 +452,43 @@ class ReplayTest {
         assertEquals(listOf(200.0), sentTaps())
     }
 
+    @Test
+    fun `an outline and its taps are marked, and stop with the setting and the site`() {
+        /** A screen that is one outline of a button. */
+        fun outlined(): ReplaySnapshot {
+            val area = ReplayNode("box", 0.0, 0.0, 390.0, 844.0)
+            val key = ReplayNode("text", 80.0, 80.0, 64.0, 40.0, uncut = listOf(81.0, 80.0, 50.0 + captures, 40.0))
+            return ReplaySnapshot(listOf(area, key), 390.0, 844.0, outlines = listOf(ReplayOutline(area, listOf(key))))
+        }
+        val answer = { outlines: Boolean ->
+            JSONObject().put("on", true).put("sample", 100).put("maskText", false).put("outlines", outlines)
+        }
+        replay = make(settings(100), true)
+        frame = { outlined() }
+        run(1) // the setting is off: such a frame isn't kept
+        replay.applySettings(answer(true))
+        run(3)
+        replay.addTap(100.0, 100.0, now, outlined())
+        replay.addTap(200.0, 400.0, now, outlined()) // on nothing the outline shows
+        replay.applySettings(answer(false))
+        replay.addTap(101.0, 100.0, now, outlined())
+        replay.flush()
+        val body = sent.single().body
+        val frames = body.getJSONArray("frames")
+        assertEquals(1, frames.length()) // where a hidden text really ends changed each time, and made no new frame
+        assertEquals(1, frames.getJSONObject(0).getInt("ol"))
+        val taps = body.getJSONArray("taps")
+        assertEquals(1, taps.length())
+        assertEquals(100.0, taps.getJSONObject(0).getDouble("x"), 0.0)
+        assertEquals(1, taps.getJSONObject(0).getInt("ol"))
+        // Another site: outlines and text wait for its own answer.
+        replay.applySettings(answer(true))
+        replay.configure("MS-APP00002", "com.acme.shop", "https://h")
+        run(2)
+        replay.flush()
+        assertEquals(1, sent.size)
+    }
+
     /** [n] labels in no order at all: every row asks for another grid, the most work there is. */
     private fun jumble(n: Int): List<ReplayNode> {
         val random = java.util.Random(7)
@@ -499,10 +539,10 @@ class ReplayTest {
 
     @Test
     fun `taps are kept only while recording, in the chunk being filled`() {
-        assertFalse(replay.wantsTaps)
+        assertFalse(replay.tapSettings != null)
         tap(10.0, 10.0) // no open chunk yet: dropped
         run(2)
-        assertTrue(replay.wantsTaps)
+        assertTrue(replay.tapSettings != null)
         tap(100.04, 200.06)
         replay.flush()
         val taps = sent[0].body.getJSONArray("taps")
@@ -535,6 +575,17 @@ class ReplayTest {
         replay.applySettings(on)
         run(11)
         assertTrue(sent.last().body.toString().contains("label"))
+    }
+
+    @Test
+    fun `Compose stays grey after a launch until the site answers`() {
+        replay = make(null, true)
+        replay.configure("MS-APP00001", "com.acme.shop", "https://h", settings(100)!!.copy(outlines = true) to true)
+        run(1)
+        assertEquals(false, askedOutlines)
+        replay.applySettings(JSONObject(on.toString()).put("outlines", true))
+        run(2)
+        assertEquals(true, askedOutlines)
     }
 
     @Test

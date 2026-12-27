@@ -91,8 +91,8 @@ Masking (all on the device, before anything leaves the screen walk):
 - Images are placeholder boxes. WebView, maps, video, camera previews, SurfaceView/TextureView and the on-screen
   keyboard are grey boxes. Dialogs and other windows in front of the activity are not recorded (that second is
   skipped).
-- Jetpack Compose: a Compose screen draws itself in one view the SDK can't look inside without the Compose library,
-  so the whole Compose area is one grey box (Views around it are recorded as usual).
+- Jetpack Compose: a Compose area is one grey box, unless the site turned on "Show SwiftUI and Compose screens" for
+  the app; then it is an outline (next section). Views around it are recorded as usual.
 - Taps are recorded as positions only (when a finger goes down on the app's own window). A tap on anything grey (a
   keypad, a private area, a web view, a map, Compose) is dropped. The screen is read at the touch itself, so this also
   holds for the first tap on a PIN pad that has just opened. Taps on a transparent keypad, and on a big custom view that
@@ -100,6 +100,43 @@ Masking (all on the device, before anything leaves the screen walk):
   field, and all taps until the service has answered in this app run.
 - A screen with 400 boxes or more, or with too many labels to look through for keypads (about 200 of different widths
   can be enough), is one grey box and keeps no tap.
+
+### Outlines of Compose screens
+With "Show SwiftUI and Compose screens" on (off by default), a Compose area is recorded as bars where its texts are, and
+boxes for its buttons, pictures and fields. What leaves the phone:
+- A text is a bar, never its characters. The left and right of bars, boxes and pictures are rounded outwards, so a width
+  doesn't give the words away. `Modifier.msUnmask()` on a `Text` shows the
+  words of that one text, at their exact width. Use it only for fixed words such as a heading, never for a name, a message or account details. The
+  site's "hide all text" setting overrides it.
+- A field someone types in is one empty box as wide as the Compose area, the same empty or full. In it the
+  SDK looks only for what you marked private. What stands beside or under a field that grows still moves with it, and
+  hints at how much was typed: mark such a
+  field and what is around it private.
+- `Modifier.msPrivate()` hides a composable and everything in it, Android Views (`AndroidView`) included: one grey box,
+  no tap recorded. Of an Android View that touches it, or that lies where a private list goes on out of sight, nothing is
+  shown either. So a View just below a private list can disappear when the list gets long.
+- Content descriptions, states (checked, selected, progress) and test tags are never read. A composable that clears its
+  semantics is a grey box. Compose doesn't tell its colours, but Android Views in it show their background colour.
+- A tap on an Android View inside Compose, or on something Compose has only a description or a test tag of, is dropped.
+- A tap is kept only on a text, button, row or picture up to 72 points high, not over a picture that is higher. Anything
+  higher could be a drawn keypad. A pad drawn row by row isn't noticed when each row can be tapped: it looks like a list,
+  and taps on it are recorded. Mark it private.
+
+An outline still shows how a screen is laid out, how many rows a list has and where someone tapped. So mark these
+private: PIN pads and code entry, always, card and health details, and screens where the choice itself is personal. The
+PIN pads listed above as not found (keys in a ring, shifted rows, fewer than seven keys on screen) were safe while
+Compose was one grey box; in an outline taps on their keys are recorded unless you mark them. So are taps on a pad drawn
+on a `Canvas` over words or buttons, when Compose has nothing to tell about it. Name screens yourself with fixed words: never put a name, message or account detail in a
+screen name.
+
+```kotlin
+Text("Your basket", Modifier.msUnmask())
+PinPad(Modifier.msPrivate())
+```
+
+A tap in an outlined area that meets nothing the outline shows is dropped. An area that takes too long to read (8 ms for all of a screen),
+has too much in it, or uses a Compose version the SDK can't read stays one grey box. Tested with Compose 1.5.4, 1.7.6
+and 1.13.1. The SDK doesn't bring Compose into your app.
 
 Cadence and limits: at most one frame a second, only when the screen changed; a chunk is sent every 10 seconds or at
 30 frames, and when the app goes to the background. At most 3 unsent chunks wait in memory (the oldest go first),

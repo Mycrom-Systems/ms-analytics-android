@@ -11,10 +11,9 @@
 //     string starting "ms-private") is one "grey" box covering everything in it. Nothing inside is read, and it wins
 //     over the unmask marker.
 //   - WebView, SurfaceView, TextureView, VideoView, map views and camera previews are "grey" boxes.
-//   - Jetpack Compose: an AndroidComposeView draws everything itself, so it is one opaque view to this walk. Reading
-//     its semantics tree would need the Compose library (this SDK has no dependencies) or reflection into its
-//     internals, and the accessibility tree is costly to build on the main thread; so the whole Compose area is one
-//     "grey" box. Views around it are drawn as usual; Views placed inside Compose (AndroidView) are under the box.
+//   - Jetpack Compose: an AndroidComposeView draws everything itself, so it is one opaque view to this walk and one
+//     "grey" box. When the site turned on outlines for the app, ComposeOutline.kt reads what is in it instead, and
+//     Views placed inside Compose (AndroidView) are drawn on top; anything it can't read whole stays grey.
 //   - ImageView is an "image" box (never its pixels); a view with a background colour is a "box".
 //   - Hidden, zero-size and off-screen views are skipped, and so are transparent ones, but those still take touches: what
 //     is in them, and any big view that draws itself in a way that can't be told, counts when a tap is judged.
@@ -64,10 +63,14 @@ internal object ReplayCapture {
     const val UNMASK = "ms-unmask"
     /** The view tag string (or its start) that makes a view and everything in it private: one grey box. */
     const val PRIVATE = "ms-private"
+    /** The class Jetpack Compose draws in; its name is kept by consumer-rules.pro. */
+    private const val COMPOSE_VIEW = "androidx.compose.ui.platform.AndroidComposeView"
     /** The most views looked at per capture, so a huge tree can't hold the main thread. */
     const val MAX_VISITS = 5000
     /** The most views looked at outside the window (a long list that isn't clipped). */
     private const val MAX_OUTSIDE = 3000
+    /** A View beside a private place touches it by less than this, in points, when pixels are turned into points. */
+    private const val SLACK = 0.01
     /** A view that draws itself and is bigger than this both ways, in points, could hold a keypad. */
     private const val CANVAS = 100f
     /** Packages whose views show everything they are through their type: never an unknown drawing. */
@@ -87,10 +90,14 @@ internal object ReplayCapture {
     private val greyCache = HashMap<Class<*>, Boolean>()
 
     /** The state of one walk of a window of [width] x [height] pixels: the nodes so far and the views looked at. */
-    private class Walk(val density: Float, val width: Int, val height: Int) {
+    private class Walk(val density: Float, val width: Int, val height: Int, val maskText: Boolean, val outlines: Boolean) {
         val nodes = ArrayList<ReplayNode>()
+        /** The Compose areas shown as outlines instead of one grey box. */
+        val areas = ArrayList<ReplayOutline>()
         /** What isn't drawn but still takes touches; only used to judge taps. */
         val unseen = ArrayList<ReplayNode>()
+        /** The nanoseconds this capture's outlines may still take. */
+        var outlineLeft = ComposeOutline.MAX_NANOS
         var visits = 0
         /** Views looked at outside the window. */
         var outside = 0
@@ -131,14 +138,15 @@ internal object ReplayCapture {
      * The wireframe of [activity]'s window, or null when the window has no focus (a dialog, a system sheet or
      * another app is in front: dialogs are separate windows and may hold anything, so nothing is captured).
      * Everything is in the window's own coordinates, as touches are, so it also holds in split screen.
-     * Must run on the main thread.
+     * [maskText] true means no text is read at all; [outlines] true shows Compose areas as outlines
+     * (ComposeOutline.kt) instead of one grey box. Must run on the main thread.
      */
-    fun capture(activity: Activity): ReplaySnapshot? {
+    fun capture(activity: Activity, maskText: Boolean, outlines: Boolean): ReplaySnapshot? {
         val window = activity.window ?: return null
         val root = window.decorView
         if (!root.hasWindowFocus() || root.width == 0 || root.height == 0) return null
         val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
-        val walk = Walk(density, root.width, root.height)
+        val walk = Walk(density, root.width, root.height, maskText, outlines)
         visit(walk, root, Place(-root.left.toFloat(), -root.top.toFloat(), null), false, false)
         val whole = !walk.full
         if (!whole) {
@@ -148,7 +156,8 @@ internal object ReplayCapture {
         }
         addKeyboard(walk, root)
         return ReplaySnapshot(
-            walk.nodes, (walk.width / density).toDouble(), (walk.height / density).toDouble(), whole, walk.unseen,
+            walk.nodes, (walk.width / density).toDouble(), (walk.height / density).toDouble(), whole, walk.areas,
+            walk.unseen,
         )
     }
 
@@ -179,6 +188,10 @@ internal object ReplayCapture {
             return
         }
         when {
+            walk.outlines && !unseen && isCompose(view) && outline(walk, view, box) -> {
+                if (view is ViewGroup) visitPlaced(walk, view, at, unmasked, walk.areas.last())
+                return
+            }
             isGrey(view) -> {
                 add(walk, "grey", box, unseen = unseen)
                 return
@@ -190,7 +203,7 @@ internal object ReplayCapture {
                 return
             }
             view is TextView -> {
-                val text = if (unmasked) view.text?.toString()?.take(MAX_TEXT)?.takeIf { it.isNotBlank() } else null
+                val text = if (unmasked && !walk.maskText) view.text?.toString()?.take(MAX_TEXT)?.takeIf { it.isNotBlank() } else null
                 add(
                     walk, "text", box,
                     bg = colourOf(view.background),
@@ -240,6 +253,73 @@ internal object ReplayCapture {
 
     /** True when [view] has nothing in it. */
     private fun isLeaf(view: View): Boolean = view !is ViewGroup || view.childCount == 0
+
+    /**
+     * Adds the outline of the Compose view [view] on a white background. False, with nothing added, when it can't be
+     * read whole: the area is then one grey box.
+     */
+    private fun outline(walk: Walk, view: View, box: RectF): Boolean {
+        val room = MAX_NODES - walk.nodes.size - 1
+        val began = ComposeOutline.clock()
+        val read = ComposeOutline.read(
+            view, box.left, box.top, walk.density, !walk.maskText, room, walk.outlineLeft,
+        )
+        walk.outlineLeft -= ComposeOutline.clock() - began
+        if (read == null) return false
+        add(walk, "box", box, bg = "#ffffff")
+        val area = walk.nodes.removeAt(walk.nodes.lastIndex)
+        walk.nodes.add(ComposeOutline.onGrid(area, (walk.width / walk.density).toDouble())) // it may be as wide as its text
+        walk.areas.add(ReplayOutline(area, read.nodes, read.judged, read.secret))
+        walk.nodes.addAll(read.nodes)
+        walk.unseen.addAll(read.keys)
+        return true
+    }
+
+    /**
+     * Adds the Views placed inside the Compose view [view], outlined as [area]: they are on top of it, as anywhere else.
+     * Compose keeps them in one group of its own; each is judged by itself.
+     */
+    private fun visitPlaced(walk: Walk, view: ViewGroup, at: Place, unmasked: Boolean, area: ReplayOutline) {
+        val inside = at.inside(view)
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
+            val group = child as? ViewGroup
+            if (group == null || group.visibility != View.VISIBLE || group.background != null || isGrey(group) || isPrivate(group)) {
+                visitPlaced(walk, child, inside, unmasked, area)
+                continue
+            }
+            val placed = inside.inside(group)
+            for (n in 0 until group.childCount) visitPlaced(walk, group.getChildAt(n), placed, unmasked, area)
+        }
+    }
+
+    /**
+     * Adds [view], a child of [at], with its boxes on the outline's grid. When it, or anything in it, reaches into a place
+     * Compose hides in [area] (`msPrivate()`), nothing of it is sent, also not what sticks out of it, and no tap on it is
+     * kept. All of the place counts: a View doesn't know what Compose scrolled out of view. Its own box around the whole of
+     * a place goes too: its colour may tell what was chosen.
+     */
+    private fun visitPlaced(walk: Walk, view: View, at: Place, unmasked: Boolean, area: ReplayOutline) {
+        val start = walk.nodes.size
+        visit(walk, view, at, unmasked, false)
+        if (walk.nodes.size <= start) return
+        val added = walk.nodes.subList(start, walk.nodes.size)
+        val d = walk.density
+        val box = at.boxOf(view)
+        val own = listOf(box.left / d, box.top / d, box.width() / d, box.height() / d).map { it.toDouble() }
+        if (area.secret.isNotEmpty() && (added.map { it.uncut ?: listOf(it.x, it.y, it.w, it.h) } + listOf(own)).any { (x, y, w, h) ->
+                area.secret.any { x + SLACK < it.x + it.w && it.x + SLACK < x + w && y + SLACK < it.y + it.h && it.y + SLACK < y + h }
+            }
+        ) {
+            added.mapTo(walk.unseen) { ReplayNode("grey", it.x, it.y, it.w, it.h) }
+            added.clear()
+            return
+        }
+        for (i in added.indices) added[i] = ComposeOutline.onGrid(added[i], (walk.width / d).toDouble())
+    }
+
+    /** True for the view Jetpack Compose draws a screen in (or a part of one). */
+    private fun isCompose(view: View): Boolean = view.javaClass.name == COMPOSE_VIEW
 
     /**
      * The screen area in pixels that [view] and everything visible in it covers. A child may stick out of its

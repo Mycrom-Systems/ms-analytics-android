@@ -8,6 +8,7 @@ on:
   push:
     paths:
       - "src/**"
+      - "compose-tests/**"
       - "*.gradle.kts"
       - "gradle/**"
       - "gradle.properties"
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "compose-tests/**"
       - "*.gradle.kts"
       - "gradle/**"
       - "gradle.properties"
@@ -39,3 +41,6 @@ jobs:
           java-version: 17
           cache: gradle
       - run: ./gradlew -q build
+      # The outline of Compose screens, on the oldest and newest Compose too (`build` ran one in between).
+      - run: ./gradlew -q :compose-tests:testDebugUnitTest -PcomposeVersion=1.5.4
+      - run: ./gradlew -q :compose-tests:testDebugUnitTest -PcomposeVersion=1.13.1
