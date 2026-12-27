@@ -67,6 +67,7 @@ class ReplayTest {
             randomHex = { n -> "1".repeat(n) },
         )
         r.configure("MS-APP00001", "com.acme.shop", "https://h", settings to consent)
+        settings?.let { r.applySettings(JSONObject(it.toSaved())) } // the site's answer in this run
         r.setScreen("Home")
         return r
     }
@@ -110,7 +111,7 @@ class ReplayTest {
         assertEquals(1_700_000_000_000L, body.getLong("st"))
         assertEquals("Android", body.getString("os"))
         assertEquals("android", body.getString("lib"))
-        assertEquals("1.4.0", body.getString("sv"))
+        assertEquals("1.5.0", body.getString("sv"))
         assertEquals(390.0, body.getDouble("sw"), 0.0)
         assertEquals(844.0, body.getDouble("sh"), 0.0)
         val frames = body.getJSONArray("frames")
@@ -384,11 +385,125 @@ class ReplayTest {
         assertEquals(setOf("11111111"), sent.map { it.body.getString("tab") }.toSet())
     }
 
+    /** A finger going down now at ([x], [y]) on [screen]. */
+    private fun tap(x: Double, y: Double, screen: ReplaySnapshot = screenWith("tapped")) = replay.addTap(x, y, now, screen)
+
+    /** A screen of [nodes] over a white background. */
+    private fun screenOf(nodes: List<ReplayNode>, whole: Boolean = true) =
+        ReplaySnapshot(listOf(ReplayNode("box", 0.0, 0.0, 390.0, 844.0, bg = "#ffffff")) + nodes, 390.0, 844.0, whole)
+
+    /** A PIN pad: 1 to 9 in three rows and the 0 under the 8; the key [pressed] is darker. */
+    private fun pad(pressed: Int = -1) = List(10) { i ->
+        val column = if (i == 9) 1 else i % 3
+        val colour = if (i == pressed) "#999999" else "#eeeeee"
+        ReplayNode("box", 45.0 + column * 110, 400.0 + i / 3 * 90, 80.0, 80.0, bg = colour)
+    }
+
+    /** The taps of the first chunk sent, as x positions. */
+    private fun sentTaps(): List<Double> {
+        replay.flush()
+        val taps = sent[0].body.getJSONArray("taps")
+        return List(taps.length()) { taps.getJSONObject(it).getDouble("x") }
+    }
+
+    @Test
+    fun `taps on a PIN pad are dropped, also when it opened after the last frame`() {
+        run(2)
+        tap(85.0, 440.0, screenOf(pad()))
+        tap(195.0, 710.0, screenOf(pad())) // the 0
+        tap(200.0, 100.0, screenOf(pad())) // beside the pad: kept
+        assertEquals(listOf(200.0), sentTaps())
+    }
+
+    @Test
+    fun `taps on a private area, on a screen cut short or from before the recording are dropped`() {
+        run(2)
+        tap(100.0, 100.0, screenOf(listOf(ReplayNode("grey", 50.0, 50.0, 100.0, 100.0))))
+        tap(101.0, 100.0, screenOf(emptyList(), whole = false))
+        replay.addTap(102.0, 100.0, now - 60_000, screenOf(emptyList()))
+        tap(103.0, 100.0, screenOf(emptyList()))
+        assertEquals(listOf(103.0), sentTaps())
+    }
+
+    @Test
+    fun `a PIN pad is one grey box in the frame, so a pressed key never shows`() {
+        frame = { screenOf(pad()) }
+        run(2)
+        frame = { screenOf(pad(pressed = 4)) }
+        run(2)
+        replay.flush()
+        val frames = sent[0].body.getJSONArray("frames")
+        assertEquals(1, frames.length())
+        val n = frames.getJSONObject(0).getJSONArray("n")
+        assertEquals(listOf("box", "grey"), List(n.length()) { n.getJSONObject(it).getString("k") })
+    }
+
+    @Test
+    fun `no tap is kept before the site answered in this run`() {
+        replay = make(null, true)
+        replay.configure("MS-APP00001", "com.acme.shop", "https://h", settings(100) to true) // from an earlier run
+        run(2)
+        tap(100.0, 100.0)
+        replay.applySettings(JSONObject().put("on", true).put("sample", 100))
+        tap(200.0, 100.0)
+        assertEquals(listOf(200.0), sentTaps())
+    }
+
+    /** [n] labels in no order at all: every row asks for another grid, the most work there is. */
+    private fun jumble(n: Int): List<ReplayNode> {
+        val random = java.util.Random(7)
+        return List(n) {
+            ReplayNode("text", random.nextDouble() * 300, random.nextDouble() * 800, 10 + random.nextDouble() * 80, 16.0)
+        }
+    }
+
+    @Test
+    fun `a screen with too much to look through for keypads is grey and keeps no tap`() {
+        assertNull(ReplayPrivacy.hideKeypads(jumble(400)))
+        frame = { screenOf(jumble(390)) }
+        run(2)
+        tap(200.0, 100.0, screenOf(jumble(390)))
+        assertEquals(emptyList<Double>(), sentTaps())
+        val nodes = sent[0].body.getJSONArray("frames").getJSONObject(0).getJSONArray("n")
+        assertEquals(listOf("grey"), List(nodes.length()) { nodes.getJSONObject(it).getString("k") })
+    }
+
+    @Test
+    fun `a key alone on the very edge of its column doesn't stop the search`() {
+        val keys = List(9) { ReplayNode("box", 20.4 + it % 3 * 100, 70.0 + it / 3 * 80, 80.0, 60.0) }
+        val nodes = ReplayPrivacy.hideKeypads(keys + ReplayNode("box", 28.4, 310.0, 80.0, 60.0))!!
+        assertFalse(ReplayPrivacy.tapAllowed(nodes, 60.0, 100.0))
+    }
+
+    @Test
+    fun `the shared cases of which taps are kept`() {
+        val cases = JSONObject(javaClass.classLoader!!.getResource("tap_vectors.json")!!.readText()).getJSONArray("cases")
+        assertTrue(cases.length() >= 10)
+        for (i in 0 until cases.length()) {
+            val case = cases.getJSONObject(i)
+            val list = case.getJSONArray("nodes")
+            val nodes = ReplayPrivacy.hideKeypads(
+                List(list.length()) {
+                    val n = list.getJSONObject(it)
+                    ReplayNode(n.getString("k"), n.getDouble("x"), n.getDouble("y"), n.getDouble("w"), n.getDouble("h"))
+                },
+            )!!
+            val taps = case.getJSONArray("taps")
+            for (j in 0 until taps.length()) {
+                val t = taps.getJSONObject(j)
+                val kept = ReplayPrivacy.tapAllowed(nodes, t.getDouble("x"), t.getDouble("y"))
+                assertEquals("${case.getString("name")}: $t", t.getBoolean("keep"), kept)
+            }
+        }
+    }
+
     @Test
     fun `taps are kept only while recording, in the chunk being filled`() {
-        replay.addTap(10.0, 10.0) // no open chunk yet: dropped
+        assertFalse(replay.wantsTaps)
+        tap(10.0, 10.0) // no open chunk yet: dropped
         run(2)
-        replay.addTap(100.04, 200.06)
+        assertTrue(replay.wantsTaps)
+        tap(100.04, 200.06)
         replay.flush()
         val taps = sent[0].body.getJSONArray("taps")
         assertEquals(1, taps.length())
@@ -409,6 +524,17 @@ class ReplayTest {
         )
         assertEquals(listOf("Hello", null, null, null), ReplayController.clean(raw, false).map { it.tx })
         assertTrue(ReplayController.clean(raw, true).all { it.tx == null })
+    }
+
+    @Test
+    fun `text stays hidden after a launch until the site answers`() {
+        replay = make(null, true)
+        replay.configure("MS-APP00001", "com.acme.shop", "https://h", settings(100) to true)
+        run(11)
+        assertFalse(sent.single().body.toString().contains("label"))
+        replay.applySettings(on)
+        run(11)
+        assertTrue(sent.last().body.toString().contains("label"))
     }
 
     @Test
