@@ -244,6 +244,18 @@ internal class ReplayController(
         var bytes = 0
     }
 
+    /**
+     * The last frame kept: the frame as sent, its size in bytes, when it was taken, the screen's name and the settings
+     * it was last seen with (under others the screen may look different).
+     */
+    private class StillFrame(
+        val frame: JSONObject,
+        val bytes: Int,
+        val at: Long,
+        val screen: String,
+        var settings: ReplaySettings,
+    )
+
     /** The recording of one session in this app run: start time ("st") and the next chunk's number ("seq"). */
     private class Recording(val sid: String, val vid: String, val st: Long) {
         var seq = 0
@@ -278,6 +290,12 @@ internal class ReplayController(
     private var lastCapture = Long.MIN_VALUE / 2
     /** The last frame kept (screen name and nodes as text), to skip a frame when nothing changed. */
     private var lastKey = ""
+    /**
+     * The same frame as it was sent, for a tap on a screen that has stood still since its chunk was closed; also read
+     * on the main thread ([tapSettings]).
+     */
+    @Volatile
+    private var still: StillFrame? = null
     /** Bumped whenever the buffer is dropped, so a capture in flight can tell its result is stale. */
     private var generation = 0
 
@@ -285,7 +303,7 @@ internal class ReplayController(
     val unsentChunks: Int get() = unsent.size
 
     /** The settings to read the screen with for a tap, or null when no tap could be kept. Safe on any thread. */
-    val tapSettings: ReplaySettings? get() = settings?.takeIf { open != null }
+    val tapSettings: ReplaySettings? get() = settings?.takeIf { open != null || still != null }
 
     /** This launch's "tab" ID (for tests). */
     val tabId: String get() = tab
@@ -362,13 +380,15 @@ internal class ReplayController(
      * a tap on anything grey (a keypad, a private area, a web view), or on a screen that was cut short, is dropped.
      */
     fun addTap(x: Double, y: Double, at: Long, screen: ReplaySnapshot) {
-        val chunk = open ?: return
+        val before = open
         val outlined = screen.outlines.isNotEmpty()
         if (!answered || (outlined && settings?.outlines != true) || !ReplayPrivacy.tapAllowed(screen, x, y)) return
         val px = round(x) ?: return
         val py = round(y) ?: return
-        if (!recordingNow() || open !== chunk || chunk.taps.length() >= MAX_TAPS) return
+        if (!recordingNow() || open !== before) return
         if (at < (recording?.st ?: return)) return // from before this recording began
+        val chunk = before ?: reopen(at) ?: return
+        if (chunk.taps.length() >= MAX_TAPS) return
         val tap = JSONObject().put("at", at).put("x", px).put("y", py)
         // Marks a tap judged by an outline: its frame may be in an earlier chunk.
         if (outlined) tap.put("ol", 1)
@@ -398,6 +418,7 @@ internal class ReplayController(
         open = null
         unsent.clear()
         lastKey = ""
+        still = null
     }
 
     /** True when the session the events are in now may be recorded; starts its recording when it is new. */
@@ -412,6 +433,7 @@ internal class ReplayController(
             close()
             recording = Recording(sid, vid, clock())
             lastKey = ""
+            still = null
         }
         return true
     }
@@ -439,8 +461,12 @@ internal class ReplayController(
         val n = nodesJson(nodes)
         val outlined = shot.outlines.isNotEmpty()
         val key = "$screenName\u0000$outlined$n"
-        if (key == lastKey) return
+        if (key == lastKey) {
+            still?.settings = s // it looks the same under these
+            return
+        }
         lastKey = key
+        still = null
         val at = clock()
         val frame = JSONObject().put("at", at).put("s", screenName).put("n", n)
         // Marks a frame that shows Compose as outlines, so the service can take them out when the site turned them off.
@@ -453,7 +479,25 @@ internal class ReplayController(
         val chunk = open ?: OpenChunk(at).also { open = it }
         chunk.frames.put(frame)
         chunk.bytes += bytes
+        still = StillFrame(frame, bytes, at, screenName, s)
         if (chunk.frames.length() >= MAX_FRAMES) close()
+    }
+
+    /**
+     * Opens a chunk for a tap at time [at] on a screen that hasn't changed since its chunk was closed: it starts with
+     * that same frame again, because a chunk needs one. Null when there is none, or when the app has gone to another
+     * screen or the site changed its settings since (the next frame isn't taken yet).
+     */
+    private fun reopen(at: Long): OpenChunk? {
+        val last = still ?: return null
+        if (at < last.at || last.settings != settings || last.screen != screenName) return null
+        val chunk = OpenChunk(clock())
+        val frame = JSONObject()
+        for (key in last.frame.keys()) frame.put(key, last.frame.get(key))
+        chunk.frames.put(frame.put("at", at))
+        chunk.bytes = last.bytes
+        open = chunk
+        return chunk
     }
 
     /** Turns the open chunk into an upload, keeping at most [MAX_UNSENT]; stops the recording after seq 299. */
@@ -464,7 +508,10 @@ internal class ReplayController(
         if (chunk == null || rec == null || chunk.frames.length() == 0 || rec.seq >= MAX_SEQ) return
         val seq = rec.seq
         rec.seq += 1
-        if (rec.seq >= MAX_SEQ) stoppedSessions.add(rec.sid)
+        if (rec.seq >= MAX_SEQ) {
+            stoppedSessions.add(rec.sid)
+            still = null
+        }
         val body = JSONObject().put("wv", 1).put("site", site).put("app", app).put("sid", rec.sid)
             .put("vid", rec.vid).put("tab", tab).put("seq", seq).put("st", rec.st).put("os", "Android")
             .put("lib", "android").put("sv", "1.6.0").put("sw", screenW).put("sh", screenH)

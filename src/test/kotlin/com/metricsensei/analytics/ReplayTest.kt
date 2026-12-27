@@ -7,6 +7,7 @@ package com.metricsensei.analytics
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -416,6 +417,46 @@ class ReplayTest {
         tap(195.0, 710.0, screenOf(pad())) // the 0
         tap(200.0, 100.0, screenOf(pad())) // beside the pad: kept
         assertEquals(listOf(200.0), sentTaps())
+    }
+
+    @Test
+    fun `a tap on a screen that stood still past its chunk is kept, with that screen`() {
+        frame = { screenOf(pad()) }
+        run(30)
+        assertEquals("a still screen makes one chunk", 1, sent.size)
+        assertNotNull(replay.tapSettings)
+        tap(85.0, 440.0, screenOf(pad())) // on the pad: dropped, and makes no chunk
+        replay.flush()
+        assertEquals(1, sent.size)
+        val at = now
+        tap(200.0, 100.0, screenOf(pad()))
+        tap(201.0, 100.0, screenOf(pad()))
+        replay.flush()
+        assertEquals(listOf(0, 1), sent.map { it.body.getInt("seq") })
+        val first = sent[0].body.getJSONArray("frames").getJSONObject(0)
+        val again = sent[1].body.getJSONArray("frames")
+        assertEquals(1, again.length())
+        assertEquals(at, again.getJSONObject(0).getLong("at"))
+        assertEquals(first.getJSONArray("n").toString(), again.getJSONObject(0).getJSONArray("n").toString())
+        assertTrue("the frame sent earlier keeps its time", first.getLong("at") < at)
+        assertEquals(2, sent[1].body.getJSONArray("taps").length())
+    }
+
+    @Test
+    fun `a still screen isn't repeated for a tap on another screen or under other settings`() {
+        frame = { screenOf(emptyList()) }
+        run(30)
+        replay.setScreen("Next") // its first frame isn't taken yet
+        tap(100.0, 100.0, screenOf(emptyList()))
+        replay.setScreen("Home")
+        replay.applySettings(JSONObject().put("on", true).put("sample", 100).put("maskText", true))
+        tap(101.0, 100.0, screenOf(emptyList()))
+        replay.setConsent(false)
+        assertNull(replay.tapSettings)
+        replay.setConsent(true)
+        tap(102.0, 100.0, screenOf(emptyList()))
+        replay.flush()
+        assertEquals(1, sent.size)
     }
 
     @Test
